@@ -237,6 +237,9 @@ public final class CreativeTabBridge {
                     }
                 }
                 ItemDef88 def = readItemDef(raw);
+                if (def != null && (def.flags & ItemDef88.ITEM_HIDE_FROM_CREATIVE) != 0) {
+                    continue;
+                }
                 boolean isBlockObj = clsBlock != null && clsBlock.isInstance(raw);
                 boolean isItemBlock = clsItemBlock != null && clsItemBlock.isInstance(raw)
                     || (def != null && def.category == ItemDef88.ITEM_BLOCK_ITEM);
@@ -481,8 +484,11 @@ public final class CreativeTabBridge {
             if (item == null) {
                 continue;
             }
-            allResolvedItems.add(item);
             ItemDef88 def = readItemDef(item);
+            if (def != null && (def.flags & ItemDef88.ITEM_HIDE_FROM_CREATIVE) != 0) {
+                continue;
+            }
+            allResolvedItems.add(item);
             boolean isBlockItem = (clsBlockItem != null && clsBlockItem.isInstance(item))
                 || (def != null && def.category == ItemDef88.ITEM_BLOCK_ITEM);
             Object target = targets.choose(isBlockItem, def);

@@ -1581,6 +1581,7 @@ pub fn builtin_builder_1_21_1() -> MvmapBuilder {
     rm(mut b, "net/minecraft/world/item/CreativeModeTab$$Builder", "title", "(Lnet/minecraft/network/chat/Component;)Lnet/minecraft/world/item/CreativeModeTab$$Builder;", "a", "(Lwz;)Lcta$$a;")
     rm(mut b, "net/minecraft/world/item/CreativeModeTab$$Builder", "icon", "(Ljava/util/function/Supplier;)Lnet/minecraft/world/item/CreativeModeTab$$Builder;", "a", "(Ljava/util/function/Supplier;)Lcta$$a;")
     rm(mut b, "net/minecraft/world/item/CreativeModeTab$$Builder", "displayItems", "(Lnet/minecraft/world/item/CreativeModeTab$$DisplayItemsGenerator;)Lnet/minecraft/world/item/CreativeModeTab$$Builder;", "a", "(Lcta$$b;)Lcta$$a;")
+    rm(mut b, "net/minecraft/world/item/CreativeModeTab$$Builder", "backgroundTexture", "(Lnet/minecraft/resources/ResourceLocation;)Lnet/minecraft/world/item/CreativeModeTab$$Builder;", "a", "(Lakr;)Lcta$$a;")
     rm(mut b, "net/minecraft/world/item/CreativeModeTab$$Builder", "build", "()Lnet/minecraft/world/item/CreativeModeTab;", "d", "()Lcta;")
     rm(mut b, "net/minecraft/world/item/CreativeModeTab$$Output", "accept", "(Lnet/minecraft/world/level/ItemLike;)V", "a", "(Ldcv;)V")
     rm(mut b, "net/minecraft/world/item/CreativeModeTabs", "getDefaultTab", "()Lnet/minecraft/world/item/CreativeModeTab;", "b", "()Lcta;")

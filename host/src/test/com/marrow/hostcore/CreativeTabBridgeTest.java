@@ -63,6 +63,7 @@ public final class CreativeTabBridgeTest {
         try {
             ProxyItemFactory.registerItemDef(makeDef(0, "testmod:wrench", ItemDef88.ITEM_TOOL));
             ProxyItemFactory.registerItemDef(makeDef(1, "testmod:ingot", ItemDef88.ITEM_PLAIN));
+            ProxyItemFactory.registerItemDef(makeDef(2, "testmod:icon", ItemDef88.ITEM_PLAIN, ItemDef88.ITEM_HIDE_FROM_CREATIVE));
 
             final FakeItem vanilla = new FakeItem("minecraft:chest", -1);
             FakeItem wrench = new FakeItem("testmod:wrench", 0);
@@ -133,12 +134,12 @@ public final class CreativeTabBridgeTest {
                 }
             ));
             ClassLoader cl = CreativeTabBridgeTest.class.getClassLoader();
-            List<Object> items = Arrays.<Object>asList(wrench, ingot);
+            List<Object> items = Arrays.<Object>asList(wrench, ingot, new FakeItem("testmod:icon", 2));
             HostDiagRing diag = new HostDiagRing();
 
             // 1. Initial population adds both items and refreshes search trees once.
             int added1 = CreativeTabBridge.populateCreativeTabs(HostAbi.MC_1_21_1, syms, items, diag, cl);
-            checkEq(2, added1, "initial call adds 2 items");
+            checkEq(2, added1, "initial call lists the two ordinary items, not the icon");
             check(FakeTabs.CACHED == null, "initial call cleared CACHED_PARAMETERS");
             checkEq(1, conn.trees.tooltipUpdates, "initial tooltip refresh");
             checkEq(1, conn.trees.tagUpdates, "initial tag refresh");
@@ -567,10 +568,14 @@ public final class CreativeTabBridgeTest {
     }
 
     private static ItemDef88 makeDef(int defId, String id, int category) {
+        return makeDef(defId, id, category, 0);
+    }
+
+    private static ItemDef88 makeDef(int defId, String id, int category, int flags) {
         return new ItemDef88(
             defId, id, Xxh64.hash(id), 0, 0,
             64, 0, 0, ItemDef88.RARITY_COMMON, category,
-            0, ItemDef88.ARMOR_NONE, 0f, 0f, 0f, 0f, 0f, 0f, 0, 0, 0f, 0, 0L, 0, 0, 0, 0
+            0, ItemDef88.ARMOR_NONE, 0f, 0f, 0f, 0f, 0f, 0f, 0, 0, 0f, flags, 0L, 0, 0, 0, 0
         );
     }
 

@@ -10632,7 +10632,8 @@ public final class MinecraftAdapter21
                 diag.warn("MC21_CREATIVE_PAGE_BIND", String.valueOf(e));
             }
         }
-        creativeRegistration21.register(sections, registeredItemsById, symbols, cl, diag, paging != null);
+        creativeRegistration21.register(sections, registeredItemsById, symbols, cl, diag, paging != null,
+            runtime.getVirtualPack());
         if (paging != null && !creativeRegistration21.tabs().isEmpty()) MarrowBridge.creativePagingHook21 = paging;
     }
 

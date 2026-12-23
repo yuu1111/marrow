@@ -19,6 +19,7 @@ import java.util.function.Supplier;
 
 final class CreativeTabRegistration21 {
     private static final int FIRST_CUSTOM_COLUMN = 7;
+    private static final String BACKGROUND_PREFIX = "textures/gui/container/creative_inventory/tab_";
     private static final String BUILT_IN = "net/minecraft/core/registries/BuiltInRegistries";
     private static final String REGISTRY = "net/minecraft/core/Registry";
     private static final String RESOURCE_LOCATION = "net/minecraft/resources/ResourceLocation";
@@ -70,7 +71,7 @@ final class CreativeTabRegistration21 {
     }
 
     synchronized void register(List<byte[]> sourceSections, Map<String, Object> registeredItemsById,
-            SymbolTable symbols, ClassLoader loader, HostDiagRing diag, boolean canPage) {
+            SymbolTable symbols, ClassLoader loader, HostDiagRing diag, boolean canPage, VirtualPackV2 virtualPack) {
         Map<String, CreativeTabLinks.Tab> definitions = new LinkedHashMap<String, CreativeTabLinks.Tab>();
         Map<String, String> icons = new LinkedHashMap<String, String>();
         List<CreativeTabLinks.Entry> entries = new ArrayList<CreativeTabLinks.Entry>();
@@ -94,7 +95,7 @@ final class CreativeTabRegistration21 {
         entries.sort(ENTRY_ORDER);
         Bindings mc;
         try {
-            mc = new Bindings(symbols, loader);
+            mc = new Bindings(symbols, loader, diag);
         } catch (Throwable t) {
             rethrowFatal(t);
             diag.warn("MC21_CT_BIND_FAIL", "Cannot bind vanilla creative tab registration: " + t);
@@ -135,7 +136,8 @@ final class CreativeTabRegistration21 {
             if (!canPage) continue;
             Object icon = resolveIcon(mc, tab.id, icons.get(tab.id), items.get(0), diag);
             try {
-                Object nativeTab = mc.register(tab, Math.addExact(FIRST_CUSTOM_COLUMN, nextTabs.size()), icon, items);
+                Object nativeTab = mc.register(tab, Math.addExact(FIRST_CUSTOM_COLUMN, nextTabs.size()), icon, items,
+                    virtualPack, diag);
                 installed.add(tab.id);
                 nextTabs.add(nativeTab);
                 addOwnedItems(nextMembers, items, ownedItems);
@@ -216,13 +218,14 @@ final class CreativeTabRegistration21 {
         final MethodHandle title;
         final MethodHandle icon;
         final MethodHandle displayItems;
+        final MethodHandle backgroundTexture;
         final MethodHandle build;
         final MethodHandle register;
         final MethodHandle accept;
         final MethodHandle stack;
         final MethodHandle generatorEntry;
 
-        Bindings(SymbolTable symbols, ClassLoader loader) throws Throwable {
+        Bindings(SymbolTable symbols, ClassLoader loader, HostDiagRing diag) throws Throwable {
             MethodHandles.Lookup lookup = MethodHandles.publicLookup();
             itemClass = mappedClass(symbols, loader, ITEM);
             generatorClass = mappedClass(symbols, loader, GENERATOR);
@@ -246,6 +249,14 @@ final class CreativeTabRegistration21 {
                 "(Ljava/util/function/Supplier;)" + descriptor(BUILDER), false);
             displayItems = symbols.bindMethod(loader, lookup, BUILDER, "displayItems",
                 "(" + descriptor(GENERATOR) + ")" + descriptor(BUILDER), false);
+            MethodHandle background = null;
+            try {
+                background = symbols.bindMethod(loader, lookup, BUILDER, "backgroundTexture",
+                    "(" + descriptor(RESOURCE_LOCATION) + ")" + descriptor(BUILDER), false);
+            } catch (RuntimeException | LinkageError e) {
+                diag.warn("MC21_CT_BACKGROUND_BIND_FAIL", "Cannot bind vanilla creative tab background: " + e);
+            }
+            backgroundTexture = background;
             build = symbols.bindMethod(loader, lookup, BUILDER, "build", "()" + descriptor(TAB), false);
             register = symbols.bindMethod(loader, lookup, REGISTRY, "register",
                 "(" + descriptor(REGISTRY) + descriptor(RESOURCE_LOCATION) + "Ljava/lang/Object;)Ljava/lang/Object;", true);
@@ -260,7 +271,8 @@ final class CreativeTabRegistration21 {
             return (boolean) containsKey.invoke(targetRegistry, key) ? get.invoke(targetRegistry, key) : null;
         }
 
-        Object register(CreativeTabLinks.Tab tab, int syntheticColumn, Object iconItem, List<Object> members) throws Throwable {
+        Object register(CreativeTabLinks.Tab tab, int syntheticColumn, Object iconItem, List<Object> members,
+                VirtualPackV2 virtualPack, HostDiagRing diag) throws Throwable {
             if (tab.title.isEmpty()) {
                 throw new IllegalArgumentException("empty or invalid title translation key");
             }
@@ -292,6 +304,19 @@ final class CreativeTabRegistration21 {
             builder = title.invoke(builder, translatable.invoke(tab.title));
             builder = icon.invoke(builder, nativeIcon);
             builder = displayItems.invoke(builder, generator);
+            if (backgroundTexture != null) {
+                int separator = tab.id.indexOf(':');
+                String namespace = tab.id.substring(0, separator);
+                String path = BACKGROUND_PREFIX + tab.id.substring(separator + 1) + ".png";
+                try {
+                    if (virtualPack.resourceExists(false, namespace, path)) {
+                        builder = backgroundTexture.invoke(builder, parseId.invoke(namespace + ":" + path));
+                    }
+                } catch (Throwable t) {
+                    rethrowFatal(t);
+                    diag.warn("MC21_CT_BACKGROUND_FAIL", "Cannot apply creative tab background for " + tab.id + ": " + t);
+                }
+            }
             return register.invoke(registry, id, build.invoke(builder));
         }
 

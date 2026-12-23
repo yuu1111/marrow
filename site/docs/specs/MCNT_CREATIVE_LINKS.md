@@ -10,6 +10,12 @@ Use `ContentPackBuilder.set_creative_tab_icon` for a tab icon and `ContentPackBu
 
 The 1.21.1 host falls back to the first resolved entry when a custom tab has no usable icon. It skips tabs with no resolved entries and diagnoses empty tabs explicitly.
 
+`ITEM_HIDE_FROM_CREATIVE` in `ItemDef.flags` omits registered items from automatic creative listings and Search. It does not prevent the item from serving as a tab icon or an explicitly authored entry.
+
+## Background assets (Minecraft 1.21.1)
+
+A custom tab `namespace:path` can supply `assets/namespace/textures/gui/container/creative_inventory/tab_path.png`. For a nested ID such as `namespace:machines/power`, the file is `tab_machines/power.png` under the creative inventory directory. Without that asset, the vanilla background is unchanged. Use a 256×256 texture with the panel in the upper-left 195×136 pixels. Minecraft draws the slots, scrollbar thumb and page controls in their native positions; this does not provide a custom layout or a replacement creative screen. The asset needs no new MCNT field.
+
 ## Wire format
 
 The `.clot` format, section number, `MCNT` magic, and 16 base-table strides do not change. Blobs without links use MCNT v1. Blobs with links use MCNT v2. MCNT v2 requires header flag bit 4 and an 8-byte-aligned offset in `TBL_CREATIVE_TAB` directory entry byte `+12` (`0x10C`). The offset points to the trailing `MCTL` block, covered by the normal MCNT digest.

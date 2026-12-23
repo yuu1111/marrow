@@ -156,6 +156,8 @@ pub const ITEM_FIREPROOF: u32 = 1u32 << 0u32
 pub const ITEM_GLINT: u32 = 1u32 << 1u32
 /// `ItemDef.flags`: stacks merge when metadata/components match.
 pub const ITEM_STACKABLE_META: u32 = 1u32 << 2u32
+/// `ItemDef.flags`: omit the item from automatic creative listing and its Search entries.
+pub const ITEM_HIDE_FROM_CREATIVE: u32 = 1u32 << 3u32
 
 // ---------------------------------------------------------------------------
 // Chemical, entity, effect, damage, dimension, keybind, advancement constants

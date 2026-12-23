@@ -118,6 +118,8 @@ public final class ItemDef88 {
     public static final int ITEM_FIREPROOF = 1 << 0;
     public static final int ITEM_GLINT = 1 << 1;
     public static final int ITEM_STACKABLE_META = 1 << 2;
+    /** Omits this item from automatic creative tab and Search listings. */
+    public static final int ITEM_HIDE_FROM_CREATIVE = 1 << 3;
 
     private static final int MAX_ITEMS = 1_000_000;
 
