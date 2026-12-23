@@ -397,6 +397,8 @@ public final class CreativeTabBridge {
                     + (stackFactory != null) + ", getItem=" + (stackGetItem != null) + ")");
                 return false;
             }
+
+            // Direct writes to the display and Search collections would be lost on a vanilla rebuild.
             List<Object> added = installOrAppendGenerator(
                 tab, items, layout, clsItemStack, stackGetItem, stackFactory, diag);
             if (added == null) {

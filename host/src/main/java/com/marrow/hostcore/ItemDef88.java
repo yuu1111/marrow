@@ -43,7 +43,7 @@ public final class ItemDef88 {
     /** Fixed serialized byte stride of one {@code ItemDef} record (88 bytes). */
     public static final int STRIDE = 88;
 
-    /** MCNT v1 header magic word ({@code 0x4D434E54}, written little-endian). */
+    /** MCNT header magic word ({@code 0x4D434E54}, written little-endian). */
     public static final int MCNT_MAGIC = 0x4D434E54;
 
     /** MCNT v1 format version (1). */
@@ -51,16 +51,16 @@ public final class ItemDef88 {
 
     static final int MCNT_VERSION_V2 = 2;
 
-    /** MCNT v1 fixed header size (64 bytes). */
+    /** MCNT fixed header size (64 bytes). */
     public static final int MCNT_HEADER_BYTES = 64;
 
-    /** MCNT v1 table directory entry size (16 bytes). */
+    /** MCNT table directory entry size (16 bytes). */
     public static final int MCNT_DIR_ENTRY_BYTES = 16;
 
-    /** MCNT v1 table directory count (16 tables). */
+    /** MCNT table directory count (16 tables). */
     public static final int MCNT_TABLE_COUNT = 16;
 
-    /** Combined MCNT v1 header + directory byte length (320 bytes). */
+    /** Combined MCNT header and directory byte length (320 bytes). */
     public static final int MCNT_HEADER_AND_DIR_BYTES = 320;
 
     /** Table directory index for {@code ItemDef} records (1). */
