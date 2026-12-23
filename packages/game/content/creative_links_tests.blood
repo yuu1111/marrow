@@ -1,0 +1,166 @@
+namespace content
+
+priv fn add_workshop(mut b: ContentPackBuilder, ns: str) {
+    b.add_creative_tab(ns, "workshop", "itemGroup.${ns}.workshop", CreativeTabDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, title_off: 0u32, title_len: 0u32,
+        icon_item_id: 1u32, sort_order: 3u16, flags: 0u16,
+    })
+}
+
+priv fn assert_icon(raw: [u8], v: ContentPackView, i: u32, tab: str, item: str) {
+    let .Some(link) = v.creative_tab_icon_at(raw, i) else { assert false; return }
+    assert std.bytes.eq(v.read_str(raw, link.tab_off, link.tab_len), tab)
+    assert std.bytes.eq(v.read_str(raw, link.item_off, link.item_len), item)
+}
+
+priv fn assert_entry(raw: [u8], v: ContentPackView, i: u32, tab: str, item: str, source: str, order: u32) {
+    let .Some(link) = v.creative_tab_entry_at(raw, i) else { assert false; return }
+    assert std.bytes.eq(v.read_str(raw, link.tab_off, link.tab_len), tab)
+    assert std.bytes.eq(v.read_str(raw, link.item_off, link.item_len), item)
+    assert std.bytes.eq(v.read_str(raw, link.source_mod_off, link.source_mod_len), source)
+    assert link.order == order
+}
+
+priv fn workshop_pack() -> Vec<u8> {
+    let b = ContentPackBuilder.new()
+    add_workshop(mut b, "alpha")
+    assert b.set_creative_tab_icon("alpha:workshop", "minecraft:anvil") is .Ok { .. }
+    assert b.add_creative_tab_entry("alpha:workshop", "minecraft:iron_ingot", "alpha", 1u32) is .Ok { .. }
+    assert b.add_creative_tab_entry("alpha:workshop", "alpha:tool", "alpha", 0u32) is .Ok { .. }
+    assert b.add_creative_tab_entry("alpha:workshop", "alpha:tool", "alpha", 0u32) is .Ok { .. }
+    b.finish()
+}
+
+test "MCNT retains v1 without creative links and writes namespaced links as v2" {
+    let legacy = ContentPackBuilder.new()
+    add_workshop(mut legacy, "legacy")
+    let v1 = legacy.finish()
+    assert wire.get_u32_le(v1.view_of(), 4u64) == 1u32
+    let .Ok(old) = ContentPackView.open(v1.view_of()) else { assert false; return }
+    assert old.creative_tab_icon_count() == 0u32
+    assert old.creative_tab_entry_count() == 0u32
+
+    let v2 = workshop_pack()
+    let raw: [u8] = v2.view_of()
+    assert wire.get_u32_le(raw, 4u64) == 2u32
+    let .Ok(v) = ContentPackView.open(raw) else { assert false; return }
+    assert v.creative_tab_icon_count() == 1u32
+    assert v.creative_tab_entry_count() == 2u32
+    assert_icon(raw, v, 0u32, "alpha:workshop", "minecraft:anvil")
+    assert_entry(raw, v, 0u32, "alpha:workshop", "alpha:tool", "alpha", 0u32)
+    assert_entry(raw, v, 1u32, "alpha:workshop", "minecraft:iron_ingot", "alpha", 1u32)
+}
+
+test "MCNT grouped fusion keeps the first icon and independent same-item contributions" {
+    let first = workshop_pack()
+    let second = ContentPackBuilder.new()
+    add_workshop(mut second, "alpha")
+    assert second.set_creative_tab_icon("alpha:workshop", "minecraft:diamond") is .Ok { .. }
+    assert second.add_creative_tab_entry("alpha:workshop", "alpha:tool", "beta", 0u32) is .Ok { .. }
+    let b = second.finish()
+    let third = ContentPackBuilder.new()
+    assert third.add_creative_tab_entry("alpha:workshop", "alpha:tool", "alpha", 0u32) is .Ok { .. }
+    let c = third.finish()
+    let abc: Vec<Vec<u8>> = [first.clone(), b.clone(), c.clone()]
+    let ab: Vec<Vec<u8>> = [first.clone(), b.clone()]
+    let bc: Vec<Vec<u8>> = [move b, c.clone()]
+    let .Ok(all) = merge_content_packs_keep_first(abc.view_of()) else { assert false; return }
+    let .Ok(left) = merge_content_packs_keep_first(ab.view_of()) else { assert false; return }
+    let .Ok(right) = merge_content_packs_keep_first(bc.view_of()) else { assert false; return }
+    let ab_c: Vec<Vec<u8>> = [move left, move c]
+    let a_bc: Vec<Vec<u8>> = [move first, move right]
+    let .Ok(l) = merge_content_packs_keep_first(ab_c.view_of()) else { assert false; return }
+    let .Ok(r) = merge_content_packs_keep_first(a_bc.view_of()) else { assert false; return }
+    let raw: [u8] = all.view_of()
+    assert std.bytes.eq(raw, l.view_of()) && std.bytes.eq(raw, r.view_of())
+    let .Ok(v) = ContentPackView.open(raw) else { assert false; return }
+    assert v.creative_tab_icon_count() == 1u32 && v.creative_tab_entry_count() == 3u32
+    assert_icon(raw, v, 0u32, "alpha:workshop", "minecraft:anvil")
+    assert_entry(raw, v, 2u32, "alpha:workshop", "alpha:tool", "beta", 0u32)
+}
+
+test "MCNT rejects invalid creative IDs and signed out of bounds links" {
+    let b = ContentPackBuilder.new()
+    add_workshop(mut b, "alpha")
+    assert b.set_creative_tab_icon("alpha:workshop", "minecraft:") is .Err { .. }
+    assert b.add_creative_tab_entry("NoMod:tab", "alpha:x", "alpha", 0u32) is .Err { .. }
+    assert b.add_creative_tab_entry("alpha:workshop", "alpha:x", "alpha:spoof", 0u32) is .Err { .. }
+    assert b.set_creative_tab_icon("alpha:absent", "alpha:x") is .Ok { .. }
+    assert b.finish_checked() is .Err { .. }
+
+    let raw = workshop_pack()
+    let dir_ext: u64 = CONTENT_HEADER_BYTES + TBL_CREATIVE_TAB * MCNT_DIR_ENTRY_BYTES + 12u64
+    let start: u64 = wire.get_u32_le(raw.view_of(), dir_ext).to_u64()
+    let corrupt = raw.clone()
+    wire.put_u32_le(mut corrupt.view_of_mut(), start + 16u64 + 8u64, 0xFFFFFFFFu32)
+    resign_mcnt(mut corrupt)
+    assert ContentPackView.open(corrupt.view_of()) is .Err { error } && error == ContentError.MalformedPacket
+    let v1 = ContentPackBuilder.new().finish()
+    let mixed: Vec<Vec<u8>> = [move v1, move corrupt]
+    let refused: ContentMergeError = ContentMergeError.InvalidInput { slot_idx: 1u32, error: .MalformedPacket }
+    assert merge_content_packs_keep_first(mixed.view_of()) is .Err { error } && error == refused
+}
+
+test "MCNT v2 rejects reversed creative base hashes before resolving icons" {
+    let b = ContentPackBuilder.new()
+    add_workshop(mut b, "alpha")
+    add_workshop(mut b, "beta")
+    assert b.set_creative_tab_icon("alpha:workshop", "minecraft:anvil") is .Ok { .. }
+    let raw = b.finish()
+    let .Ok(v) = ContentPackView.open(raw.view_of()) else { assert false; return }
+    let at: u64 = v.tab_off[TBL_CREATIVE_TAB].to_u64()
+    let n: u64 = v.tab_stride[TBL_CREATIVE_TAB].to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        let tmp: u8 = raw[at + i]
+        raw[at + i] = raw[at + n + i]
+        raw[at + n + i] = tmp
+        i += 1u64
+    }
+    resign_mcnt(mut raw)
+    assert ContentPackView.open(raw.view_of()) is .Err { error } && error == ContentError.TableOutOfBounds
+}
+
+test "MCNT mixed-version merge keeps independent entries and canonical identities" {
+    let first = workshop_pack()
+    let second = ContentPackBuilder.new()
+    add_workshop(mut second, "beta")
+    assert second.set_creative_tab_icon("beta:workshop", "beta:gear") is .Ok { .. }
+    assert second.add_creative_tab_entry("alpha:workshop", "beta:gear", "beta", 0u32) is .Ok { .. }
+    assert second.add_creative_tab_entry("beta:workshop", "alpha:tool", "beta", 0u32) is .Ok { .. }
+    let second_raw = second.finish()
+    let legacy = ContentPackBuilder.new()
+    let row = make_item_def(0u32)
+    legacy.add_item("alpha", "tool", row)
+    legacy.add_item("beta", "gear", row)
+    let old = legacy.finish()
+    let forward: Vec<Vec<u8>> = [first.clone(), second_raw.clone(), old.clone()]
+    let reverse: Vec<Vec<u8>> = [move old, move second_raw, move first]
+    let .Ok(a) = merge_content_packs_keep_first(forward.view_of()) else { assert false; return }
+    let .Ok(z) = merge_content_packs_keep_first(reverse.view_of()) else { assert false; return }
+    assert std.bytes.eq(a.view_of(), z.view_of())
+    let raw: [u8] = a.view_of()
+    let .Ok(v) = ContentPackView.open(raw) else { assert false; return }
+    assert v.creative_tab_icon_count() == 2u32
+    assert_icon(raw, v, 0u32, "alpha:workshop", "minecraft:anvil")
+    assert_icon(raw, v, 1u32, "beta:workshop", "beta:gear")
+    assert v.creative_tab_entry_count() == 4u32
+    assert_entry(raw, v, 0u32, "alpha:workshop", "alpha:tool", "alpha", 0u32)
+    assert_entry(raw, v, 1u32, "alpha:workshop", "minecraft:iron_ingot", "alpha", 1u32)
+    assert_entry(raw, v, 2u32, "alpha:workshop", "beta:gear", "beta", 0u32)
+    assert_entry(raw, v, 3u32, "beta:workshop", "alpha:tool", "beta", 0u32)
+}
+
+test "MCNT duplicate tab keeps the winning definition icon without dropping contributions" {
+    let winner = ContentPackBuilder.new()
+    add_workshop(mut winner, "alpha")
+    let winning = winner.finish()
+    let losing = workshop_pack()
+    let packs: Vec<Vec<u8>> = [move winning, move losing]
+    let .Ok(a) = merge_content_packs_keep_first(packs.view_of()) else { assert false; return }
+    let raw: [u8] = a.view_of()
+    let .Ok(v) = ContentPackView.open(raw) else { assert false; return }
+    assert v.creative_tab_icon_count() == 0u32
+    assert v.creative_tab_entry_count() == 2u32
+    assert_entry(raw, v, 1u32, "alpha:workshop", "minecraft:iron_ingot", "alpha", 1u32)
+}

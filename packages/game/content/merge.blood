@@ -1,11 +1,5 @@
 namespace content
 
-// Pure-Blood, zero-capability (`caps: []`) deterministic multi-pack `MCNT` v1 merge.
-// Merges all 16 definition tables of every input into one sorted `ContentPackBuilder`
-// (assigning strictly contiguous `0..N-1` indices per table), and remaps trailing `MSHP`,
-// `MSH2`, and `MBSP` blockstate-property indices via canonical `id_hash` lookup against the
-// merged `TBL_STATE_PROP` table.
-
 /// Errors returned by `merge_content_packs_strict` and `merge_content_packs_keep_first`.
 @derive(Copy, Eq)
 pub enum ContentMergeError {
@@ -33,6 +27,71 @@ pub enum ContentMergeError {
 
 priv fn pool_text(view: ContentPackView, raw: [u8], off: u32, len: u32) -> str {
     std.text.from_utf8_lossy(view.read_str(raw, off, len))
+}
+
+priv struct MergePoolBudget {
+    priv count: u64
+    priv bytes: u64
+    priv limit: u64
+}
+
+priv fn track_merge_pool(mut budget: MergePoolBudget, strs: Vec<str>) -> bool {
+    // Overlapping source spans must not turn a small string pool into a large merged pool.
+    while budget.count < strs.len() {
+        budget.bytes += strs[budget.count].len()
+        budget.count += 1u64
+    }
+    budget.bytes <= budget.limit
+}
+
+priv fn copy_creative_links(
+    raw: [u8],
+    view: ContentPackView,
+    kept_tabs: Set<str>,
+    mut budget: MergePoolBudget,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentError> {
+    let count: u32 = view.creative_tab_entry_count()
+    let i: u32 = 0u32
+    while i < count {
+        let .Some(link) = view.creative_tab_entry_at(raw, i) else { return .Err(.MalformedPacket) }
+        let tab: str = pool_text(view, raw, link.tab_off, link.tab_len)
+        let item: str = pool_text(view, raw, link.item_off, link.item_len)
+        let source_mod: str = pool_text(view, raw, link.source_mod_off, link.source_mod_len)
+        match b.add_creative_tab_entry(tab, item, source_mod, link.order) {
+            .Ok { .. } => (),
+            .Err { error } => return .Err(error),
+        }
+        if !track_merge_pool(mut budget, b.pool_strs) {
+            return .Err(.PoolOutOfBounds)
+        }
+        i += 1u32
+    }
+    if view.creative_tab_icon_count() == 0u32 {
+        return .Ok(())
+    }
+    let deferred_items: Set<str> = Set.new<str>()
+    i = 0u32
+    while i < view.creative_tab_icon_count() {
+        let .Some(link) = view.creative_tab_icon_at(raw, i) else { return .Err(.MalformedPacket) }
+        let tab: str = pool_text(view, raw, link.tab_off, link.tab_len)
+        if kept_tabs.contains(tab) {
+            let item: str = pool_text(view, raw, link.item_off, link.item_len)
+            // The builder defers icon interning, so these spans do not appear in pool_strs yet.
+            if b.pool_map.lookup(item) is .None && deferred_items.insert(item.clone()) {
+                budget.bytes += item.len()
+                if budget.bytes > budget.limit {
+                    return .Err(.PoolOutOfBounds)
+                }
+            }
+            match b.set_creative_tab_icon(tab, item) {
+                .Ok { .. } => (),
+                .Err { error } => return .Err(error),
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
 }
 
 priv fn copy_block(
@@ -143,12 +202,13 @@ priv fn merge_blob(
     view: ContentPackView,
     strict: bool,
     mut seen: Vec<Set<u64>>,
+    mut seen_tabs: Set<str>,
     mut b: ContentPackBuilder,
 ) -> Result<(), ContentMergeError> {
     // Source block index to builder position, for the blocks this blob won.
     let kept_blocks: Map<u32, u64> = Map.new<u32, u64>()
-    let counted_texts: u64 = b.pool_strs.len()
-    let text_bytes: u64 = 0u64
+    let kept_tabs: Set<str> = Set.new<str>()
+    let budget: MergePoolBudget = MergePoolBudget { count: b.pool_strs.len(), bytes: 0u64, limit: view.str_pool_len.to_u64() }
     let table: u64 = 0u64
     while table < TABLE_COUNT {
         let count: u32 = view.count(table)
@@ -158,18 +218,20 @@ priv fn merge_blob(
             let full_id: [u8] = view.read_str(raw, wire.get_u32_le(raw, at + 8u64), wire.get_u32_le(raw, at + 12u64))
             if split_content_id(full_id) is .Some((ns, path)) {
                 let key: u64 = id_hash(ns, path)
-                if seen[table].insert(key) {
+                let kept: bool = if table == TBL_CREATIVE_TAB {
+                    let tab: str = std.text.from_utf8_lossy(full_id)
+                    let won: bool = seen_tabs.insert(tab.clone())
+                    if won && view.creative_tab_icon_count() > 0u32 {
+                        let _: bool = kept_tabs.insert(move tab)
+                    }
+                    won
+                } else { seen[table].insert(key) }
+                if kept {
                     if table == TBL_BLOCK {
                         kept_blocks.insert(idx, b.blocks.len())
                     }
                     copy_record(raw, view, table, idx, at, ns, path, mut b)
-                    // The builder keeps each text once, so whole pool strings can never add up to more
-                    // than the pool. Records that point into the middle of each other's text can.
-                    while counted_texts < b.pool_strs.len() {
-                        text_bytes += b.pool_strs[counted_texts].len()
-                        counted_texts += 1u64
-                    }
-                    if text_bytes > view.str_pool_len.to_u64() {
+                    if !track_merge_pool(mut budget, b.pool_strs) {
                         return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
                     }
                 } else if strict {
@@ -183,7 +245,10 @@ priv fn merge_blob(
         table += 1u64
     }
     copy_multi_box_shapes(raw, kept_blocks, mut b)
-    .Ok(())
+    match copy_creative_links(raw, view, kept_tabs, mut budget, mut b) {
+        .Ok { .. } => .Ok(()),
+        .Err { error } => .Err(.InvalidInput { slot_idx: slot_idx, error: error }),
+    }
 }
 
 priv fn new_seen_tables() -> Vec<Set<u64>> {
@@ -204,16 +269,19 @@ priv fn finish_merge(move b: ContentPackBuilder) -> Result<Vec<u8>, ContentMerge
     }
 }
 
-/// Merges zero or more validated `MCNT` v1 blobs into one deterministic `MCNT` v1 image,
+/// Merges zero or more validated `MCNT` v1 or v2 blobs into one deterministic image,
 /// rejecting unreadable blobs, invalid `"ns:path"` identifiers, and any duplicate
-/// `(namespace, path)` identifier hash within or across blobs.
+/// definition key within or across blobs. Creative tab definitions use the full identifier;
+/// the other tables use the identifier hash.
 ///
 /// Every table in the output is sorted by canonical `id_hash` with strictly contiguous
 /// `0..N-1` indices. Trailing `MSHP`, `MSH2`, and `MBSP` blockstate-property indices are
 /// remapped against the merged sorted `TBL_BLOCK` and `TBL_STATE_PROP` tables.
+/// Creative links retain full IDs and ordered entry provenance. Output without links is v1.
 pub fn merge_content_packs_strict(blobs: [Vec<u8>]) -> Result<Vec<u8>, ContentMergeError> {
     let b: ContentPackBuilder = ContentPackBuilder.new()
     let seen: Vec<Set<u64>> = new_seen_tables()
+    let seen_tabs: Set<str> = Set.new<str>()
     let si: u64 = 0u64
     while si < blobs.len() {
         let raw: [u8] = blobs[si].view_of()
@@ -221,7 +289,7 @@ pub fn merge_content_packs_strict(blobs: [Vec<u8>]) -> Result<Vec<u8>, ContentMe
             .Ok { value } => value,
             .Err { error } => return .Err(.InvalidInput { slot_idx: si.to_u32(), error: error }),
         }
-        match merge_blob(si.to_u32(), raw, view, true, mut seen, mut b) {
+        match merge_blob(si.to_u32(), raw, view, true, mut seen, mut seen_tabs, mut b) {
             .Ok { .. } => (),
             .Err { error } => return .Err(error),
         }
@@ -230,21 +298,37 @@ pub fn merge_content_packs_strict(blobs: [Vec<u8>]) -> Result<Vec<u8>, ContentMe
     finish_merge(move b)
 }
 
-/// Merges `MCNT` v1 blobs the way mounted packs shadow each other: the first record seen for an
-/// identifier wins, and unreadable blobs and records with an invalid `"ns:path"` identifier are
-/// skipped. Tables are sorted and remapped as in `merge_content_packs_strict`.
+priv fn declares_creative_links(raw: [u8]) -> bool {
+    raw.len() >= 8u64 && wire.get_u32_le(raw, 0u64) == CONTENT_MAGIC && (
+        wire.get_u32_le(raw, 4u64) == CONTENT_VERSION_V2 ||
+        (raw.len() >= 12u64 && (wire.get_u32_le(raw, 8u64) & CONTENT_FLAG_CREATIVE_LINKS) != 0u32)
+    )
+}
+
+/// Merges `MCNT` v1 or v2 blobs in mount order. The first definition wins for each key,
+/// including its creative tab icon or lack of one. Ordered creative entries are independent
+/// of definition ownership and retain distinct `(tab, source mod, order, item)` rows.
+/// Unreadable legacy blobs and invalid base-record `"ns:path"` IDs are skipped.
 ///
 /// When only one blob is readable its bytes are copied without being merged. Returns
-/// `.Err(.NoReadableInput)` when none are, and `.Err(.InvalidInput)` for a blob whose records
-/// point into the middle of each other's text.
+/// `.Err(.NoReadableInput)` when none are, and `.Err(.InvalidInput)` for malformed v2
+/// blobs or records whose overlapping text exceeds their blob's pool size.
 pub fn merge_content_packs_keep_first(blobs: [Vec<u8>]) -> Result<Vec<u8>, ContentMergeError> {
     let slots: Vec<u64> = Vec.new<u64>()
     let views: Vec<ContentPackView> = Vec.new<ContentPackView>()
     let si: u64 = 0u64
     while si < blobs.len() {
-        if ContentPackView.open(blobs[si].view_of()) is .Ok { value } {
-            slots.push(si)
-            views.push(value)
+        let raw: [u8] = blobs[si].view_of()
+        match ContentPackView.open(raw) {
+            .Ok { value } => {
+                slots.push(si)
+                views.push(value)
+            },
+            .Err { error } => {
+                if declares_creative_links(raw) {
+                    return .Err(.InvalidInput { slot_idx: si.to_u32(), error: error })
+                }
+            },
         }
         si += 1u64
     }
@@ -256,9 +340,10 @@ pub fn merge_content_packs_keep_first(blobs: [Vec<u8>]) -> Result<Vec<u8>, Conte
     }
     let b: ContentPackBuilder = ContentPackBuilder.new()
     let seen: Vec<Set<u64>> = new_seen_tables()
+    let seen_tabs: Set<str> = Set.new<str>()
     let vi: u64 = 0u64
     while vi < slots.len() {
-        match merge_blob(slots[vi].to_u32(), blobs[slots[vi]].view_of(), views[vi], false, mut seen, mut b) {
+        match merge_blob(slots[vi].to_u32(), blobs[slots[vi]].view_of(), views[vi], false, mut seen, mut seen_tabs, mut b) {
             .Ok { .. } => (),
             .Err { error } => return .Err(error),
         }

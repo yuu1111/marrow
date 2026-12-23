@@ -77,7 +77,7 @@ pub struct BlockStatePropSpan {
 }
 
 /// Deterministic builder that packs all 16 content definition tables (sorted by `id_hash`)
-/// and a deduplicated, canonically ordered UTF-8 string pool into one `MCNT` v1 byte blob.
+/// and a deduplicated, canonically ordered UTF-8 string pool into one `MCNT` blob.
 pub struct ContentPackBuilder {
     priv pool_strs: Vec<str>
     priv pool_map: Map<str, u32>
@@ -102,12 +102,17 @@ pub struct ContentPackBuilder {
     priv msh2_boxes: Vec<QuarterBox>
     priv block_prop_links: Vec<BlockPropLink>
     priv block_prop_hashes: Vec<u64>
+    priv creative_icons: Vec<CreativeIconDraft>
+    priv creative_icon_index: Map<str, u64>
+    priv creative_icon_items: Vec<str>
+    priv creative_icon_item_index: Map<str, u32>
+    priv creative_entries: Vec<CreativeEntryDraft>
 }
 
-/// Validated zero-allocation header and directory view over an `MCNT` v1 blob.
+/// Validated zero-allocation header and directory view over an `MCNT` v1 or v2 blob.
 ///
-/// Construct with `ContentPackView.open(raw)` (verifies header, bounds, strides, and
-/// BLAKE3-256 digest) or `ContentPackView.open_fast(raw)` (header, bounds, and strides only).
+/// Use `ContentPackView.open(raw)` for structural and digest checks, or
+/// `ContentPackView.open_fast(raw)` for the same structural checks without the digest.
 /// Opening also validates the trailing tables once, so per-block questions never repeat it.
 @derive(Copy, Eq)
 pub struct ContentPackView {
@@ -125,6 +130,7 @@ pub struct ContentPackView {
     pub tab_stride: [u32; 16]
     priv shapes: TableSpan
     priv prop_links: MbspSpan
+    priv creative_links: CreativeLinksSpan
 }
 
 // ---------------------------------------------------------------------------
@@ -330,6 +336,11 @@ pub fn ContentPackBuilder.new() -> ContentPackBuilder {
         msh2_boxes: Vec.new<QuarterBox>()
         block_prop_links: Vec.new<BlockPropLink>()
         block_prop_hashes: Vec.new<u64>()
+        creative_icons: Vec.new<CreativeIconDraft>()
+        creative_icon_index: Map.new<str, u64>()
+        creative_icon_items: Vec.new<str>()
+        creative_icon_item_index: Map.new<str, u32>()
+        creative_entries: Vec.new<CreativeEntryDraft>()
     }
 }
 
@@ -740,7 +751,7 @@ pub fn ContentPackBuilder.add_state_prop(
 }
 
 /// Finalizes all 16 sorted tables, the deduplicated canonical UTF-8 string pool, and the
-/// BLAKE3-256 digest into one deterministic `MCNT` v1 byte blob.
+/// BLAKE3-256 digest into one deterministic `MCNT` blob. Creative links select v2.
 ///
 /// Output bytes are identical regardless of record insertion order. Returns
 /// `.Err(ContentError.PropPoolOverflow)` instead of silently omitting links when the combined
@@ -749,6 +760,28 @@ pub fn ContentPackBuilder.add_state_prop(
 /// `.Err(ContentError.TableOutOfBounds)` when a table or trailing offset exceeds `u32`, and
 /// `.Err(ContentError.MalformedPacket)` when a keybind has an empty category.
 pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<Vec<u8>, ContentError> {
+    let icon_ids: Vec<CreativeIconIds> = Vec.with_capacity<CreativeIconIds>(b.creative_icons.len())
+    let local_tabs: Map<u32, bool> = Map.new<u32, bool>()
+    let ci: u64 = 0u64
+    if b.creative_icons.len() > 0u64 {
+        while ci < b.creative_tabs.len() {
+            local_tabs.insert(b.creative_tabs[ci].def.name_off, true)
+            ci += 1u64
+        }
+    }
+    ci = 0u64
+    while ci < b.creative_icons.len() {
+        let tab: u32 = match b.pool_map.lookup(b.creative_icons[ci].tab_id) {
+            .Some { value } => value,
+            .None => return .Err(.MalformedPacket),
+        }
+        if !(local_tabs.lookup(tab) is .Some(_)) {
+            return .Err(.MalformedPacket)
+        }
+        let item: u32 = intern_string(mut b.pool_strs, mut b.pool_map, b.creative_icon_items[b.creative_icons[ci].item.to_u64()])
+        icon_ids.push(CreativeIconIds { tab: tab, item: item })
+        ci += 1u64
+    }
     // 1. Build canonical lexicographically sorted deduplicated string pool.
     let s_count: u64 = b.pool_strs.len()
     if s_count >= MCNT_U32_MAX_U64 {
@@ -1564,15 +1597,20 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
             }
         }
     }
+    let creative_off: u32 = match emit_creative_links(mut out, mut icon_ids, mut b.creative_entries, spans) {
+        .Ok { value } => value,
+        .Err { error } => return .Err(error),
+    }
     let total: u64 = out.len()
 
-    // 4. Patch MCNT v1 header (0x00..0x1F) and 16 directory entries (0x40..0x13F).
+    // 4. Patch MCNT header (0x00..0x1F) and 16 directory entries (0x40..0x13F).
     let header_flags: u32 = CONTENT_FLAG_BLAKE3
     if shapes_off > 0u32 { header_flags = header_flags | CONTENT_FLAG_BLOCK_SHAPES }
     if msh2_off > 0u32 { header_flags = header_flags | CONTENT_FLAG_BLOCK_SHAPES_V2 }
     if mbsp_off > 0u32 { header_flags = header_flags | CONTENT_FLAG_BLOCK_STATE_PROPS }
+    if creative_off > 0u32 { header_flags = header_flags | CONTENT_FLAG_CREATIVE_LINKS }
     out.put_u32_le(0u64, CONTENT_MAGIC)
-    out.put_u32_le(4u64, CONTENT_VERSION)
+    out.put_u32_le(4u64, if creative_off > 0u32 { CONTENT_VERSION_V2 } else { CONTENT_VERSION })
     out.put_u32_le(8u64, header_flags)
     out.put_u32_le(12u64, TABLE_COUNT.to_u32())
     out.put_u64_le(16u64, total)
@@ -1588,6 +1626,8 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
             msh2_off
         } else if i == TBL_STATE_PROP {
             mbsp_off
+        } else if i == TBL_CREATIVE_TAB {
+            creative_off
         } else {
             0u32
         }
@@ -1610,7 +1650,7 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
 }
 
 /// Finalizes all 16 sorted tables, the deduplicated canonical UTF-8 string pool, and the
-/// BLAKE3-256 digest into one deterministic `MCNT` v1 byte blob.
+/// BLAKE3-256 digest into one deterministic `MCNT` blob. Creative links select v2.
 ///
 /// Output bytes are identical regardless of record insertion order. Returns an empty `Vec<u8>`
 /// (rejected by `ContentPackView.open`) instead of a silently truncated blob if encoding fails
@@ -1649,11 +1689,17 @@ priv fn validate_directory_layout(raw: [u8]) -> Result<DirLayout, ContentError> 
     if raw.len() < 8u64 {
         return .Err(.Truncated)
     }
-    if wire.get_u32_le(raw, 4u64) != CONTENT_VERSION {
+    let version: u32 = wire.get_u32_le(raw, 4u64)
+    if version != CONTENT_VERSION && version != CONTENT_VERSION_V2 {
         return .Err(.BadVersion)
     }
     if raw.len() < CONTENT_HEADER_AND_DIR_BYTES {
         return .Err(.Truncated)
+    }
+    let flags: u32 = wire.get_u32_le(raw, 8u64)
+    let has_creative_links: bool = (flags & CONTENT_FLAG_CREATIVE_LINKS) != 0u32
+    if has_creative_links != (version == CONTENT_VERSION_V2) {
+        return .Err(.BadVersion)
     }
     if wire.get_u32_le(raw, 12u64).to_u64() != TABLE_COUNT {
         return .Err(.BadTableCount)
@@ -1728,7 +1774,7 @@ priv fn validate_directory_layout(raw: [u8]) -> Result<DirLayout, ContentError> 
     }
     .Ok(DirLayout {
         total: total
-        flags: wire.get_u32_le(raw, 8u64)
+        flags: flags
         pool_off: pool_off
         pool_len: pool_len
         blk_count: blk_count
@@ -1781,6 +1827,7 @@ priv struct TrailingSpans {
     pub mshp: TableSpan
     pub msh2: Msh2Span
     pub mbsp: MbspSpan
+    pub creative: CreativeLinksSpan
 }
 
 priv fn validate_mshp_header(raw: [u8], layout: DirLayout) -> Result<(u64, u64, TableSpan), ContentError> {
@@ -1922,6 +1969,14 @@ priv fn validate_trailing_headers(raw: [u8], layout: DirLayout) -> Result<Traili
             return .Err(.TableOutOfBounds)
         }
     }
+    let last_end: u64 = layout.max_end
+    if mshp_end > last_end { last_end = mshp_end }
+    if msh2.off + msh2.len > last_end { last_end = msh2.off + msh2.len }
+    if mbsp.off + mbsp.len > last_end { last_end = mbsp.off + mbsp.len }
+    let creative: CreativeLinksSpan = match validate_creative_links_header(raw, layout, last_end) {
+        .Err { error } => return .Err(error),
+        .Ok { value } => value,
+    }
     .Ok(TrailingSpans {
         has_mshp: has_mshp
         mshp_off: mshp_off
@@ -1929,6 +1984,7 @@ priv fn validate_trailing_headers(raw: [u8], layout: DirLayout) -> Result<Traili
         mshp: mshp
         msh2: msh2
         mbsp: mbsp
+        creative: creative
     })
 }
 
@@ -2013,7 +2069,7 @@ priv fn validate_trailing_bodies(raw: [u8], layout: DirLayout, tr: TrailingSpans
             .Ok { value } => { let _ = value },
         }
     }
-    .Ok(())
+    validate_creative_links_body(raw, layout, tr.creative)
 }
 
 priv fn validate_mshp_indices(raw: [u8], span: TableSpan, blk_count: u64) -> Result<(), ContentError> {
@@ -2145,7 +2201,7 @@ priv fn open_view(raw: [u8], require_digest: bool) -> Result<ContentPackView, Co
 }
 
 /// Validates the `MCNT` header, disjoint table directory bounds, canonical strides, optional
-/// trailing extension tables (`MSHP`, `MSH2`, `MBSP`), string pool UTF-8 validity, and
+/// trailing extension tables (`MSHP`, `MSH2`, `MBSP`, `MCTL`), string pool UTF-8 validity, and
 /// record string-span bounds.
 pub fn verify_header(raw: [u8]) -> Result<(), ContentError> {
     match open_view(raw, false) {
@@ -2155,7 +2211,7 @@ pub fn verify_header(raw: [u8]) -> Result<(), ContentError> {
 }
 
 /// Validates the `MCNT` header, disjoint directory, strides, BLAKE3-256 integrity digest,
-/// optional trailing extension tables (`MSHP`, `MSH2`, `MBSP`), and UTF-8 string pool/spans.
+/// optional trailing tables (`MSHP`, `MSH2`, `MBSP`, `MCTL`), and UTF-8 string pool/spans.
 pub fn verify_digest(raw: [u8]) -> Result<(), ContentError> {
     match open_view(raw, true) {
         .Err { error } => .Err(error),
@@ -2184,6 +2240,7 @@ priv fn populate_view(raw: [u8], trailing: TrailingSpans) -> ContentPackView {
         tab_stride: tab_stride
         shapes: trailing.mshp
         prop_links: trailing.mbsp
+        creative_links: trailing.creative
     }
 }
 
@@ -2192,7 +2249,7 @@ pub fn ContentPackView.open(raw: [u8]) -> Result<ContentPackView, ContentError> 
     open_view(raw, true)
 }
 
-/// Opens a `ContentPackView` after validating header, bounds, and strides (skips BLAKE3-256).
+/// Opens a `ContentPackView` with full structural validation, skipping only the digest.
 pub fn ContentPackView.open_fast(raw: [u8]) -> Result<ContentPackView, ContentError> {
     open_view(raw, false)
 }

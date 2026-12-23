@@ -2438,8 +2438,16 @@ priv fn fuse_stage_add_bin_subtable(mut st: FuseAssetStage, fourcc: u32, data: [
 }
 
 priv fn fuse_stage_add_mcnt(mut st: FuseAssetStage, path: str, mcnt: [u8], section: str) -> Result<(), str> {
-    if content.ContentPackView.open(mcnt).is_err() {
-        return .Err("${path}: corrupt MCNT payload in ${section}")
+    match content.ContentPackView.open(mcnt) {
+        .Ok { .. } => (),
+        .Err { error: .BadVersion } => {
+            let version: u32 = std.bytes.load_u32_le(mcnt, 4u64)
+            if version != content.CONTENT_VERSION && version != content.CONTENT_VERSION_V2 {
+                return .Err("${path}: unsupported MCNT version ${version} in ${section}")
+            }
+            return .Err("${path}: corrupt MCNT payload in ${section}")
+        },
+        .Err { .. } => return .Err("${path}: corrupt MCNT payload in ${section}"),
     }
     st.mcnts.push(fuse_clone_slice(mcnt))
     st.mcnt_paths.push(path.clone())
@@ -5962,6 +5970,7 @@ test "cli_fuse_merge_clot_vfs_loc_bwin_and_precedence" {
         assert cpa.set_block_state_props("moda", "ore", prop_hashes)
         cpa.add_item("moda", "ingot", fuse_test_item_def(64u16))
         let mcnt_a: Vec<u8> = content.ContentPackBuilder.finish(move cpa)
+        assert std.bytes.load_u32_le(mcnt_a.view_of(), 4u64) == 1u32
 
         let lba: text.LocaleBuilder = text.LocaleBuilder.new()
         lba.add("item.a.one", "One")
@@ -6003,12 +6012,18 @@ test "cli_fuse_merge_clot_vfs_loc_bwin_and_precedence" {
         let clot_a_path: str = pjoin(base, "clot_a.clot")
         assert fs_write_bytes(clot_a_path, pack.ClotBuilder.finish(move cba).view_of())
 
-        // Build clot_b with overlapping VFS/MCNT/MLOC2/BWIN plus MTAG subtable in SECT_BIN_TABLES.
         let cpb: content.ContentPackBuilder = content.ContentPackBuilder.new()
         cpb.add_block("modb", "pipe", fuse_test_block_def())
         cpb.add_item("moda", "ingot", fuse_test_item_def(16u16))
         cpb.add_item("modb", "dust", fuse_test_item_def(64u16))
+        cpb.add_creative_tab("modb", "workshop", "itemGroup.modb.workshop", content.CreativeTabDef {
+            id_hash: 0u64, name_off: 0u32, name_len: 0u32, title_off: 0u32, title_len: 0u32,
+            icon_item_id: 0u32, sort_order: 5u16, flags: 0u16,
+        })
+        assert cpb.set_creative_tab_icon("modb:workshop", "modb:dust").is_ok()
+        assert cpb.add_creative_tab_entry("modb:workshop", "moda:ingot", "modb", 0u32).is_ok()
         let mcnt_b: Vec<u8> = content.ContentPackBuilder.finish(move cpb)
+        assert std.bytes.load_u32_le(mcnt_b.view_of(), 4u64) == 2u32
 
         let lcb: datapack.LocaleCompiler = datapack.LocaleCompiler.new()
         let _ = lcb.add_json("en_us", "{\"item.b.two\":\"Two\",\"item.shared.k\":\"From B\"}", mut rwarns)
@@ -6024,11 +6039,10 @@ test "cli_fuse_merge_clot_vfs_loc_bwin_and_precedence" {
         cbb.add_asset("assets/shared/dup.txt", "second-b")
         cbb.add_asset("assets/b/b.txt", "B")
         let bwin_b: Vec<u8> = [0x99u8, 0x88u8]
-        let btags_b: [u32; 2] = [FOURCC_BWIN, datapack.MTAG_MAGIC]
-        let bpay_b: Vec<Vec<u8>> = [move bwin_b, move mtag_b]
+        let btags_b: [u32; 3] = [FOURCC_BWIN, datapack.MTAG_MAGIC, content.CONTENT_MAGIC]
+        let bpay_b: Vec<Vec<u8>> = [move bwin_b, move mtag_b, move mcnt_b]
         let bdir_b: Vec<u8> = encode_bin_tables_dir(btags_b, bpay_b, 0u32, -1i64)
         cbb.set_bin_tables(bdir_b.view_of())
-        cbb.set_section_bytes(pack.SECT_CONTENT_DEFS, 3u32, mcnt_b.view_of())
         cbb.set_section_bytes(pack.SECT_LOCALIZATION, 2u32, mloc_b.view_of())
         let clot_b_path: str = pjoin(base, "clot_b.clot")
         assert fs_write_bytes(clot_b_path, pack.ClotBuilder.finish(move cbb).view_of())
@@ -6074,6 +6088,17 @@ test "cli_fuse_merge_clot_vfs_loc_bwin_and_precedence" {
         assert content.find_block_shape_msh2_by_hash(s10, ore_h, content.MSH2_STATE_DEFAULT, content.MSH2_CH_COLLISION).is_some()
         assert content.find_block_state_props(s10, ore_h) is .Some(sp) && sp.prop_count == 1u8
         assert content.find_item(s10, content.id_hash("moda", "ingot")) is .Some(it) && it.max_stack == 64u16
+        assert std.bytes.load_u32_le(s10, 4u64) == 2u32
+        let .Ok { value: view } = content.ContentPackView.open(s10) else {
+            assert false
+            return
+        }
+        assert view.creative_tab_icon_count() == 1u32
+        assert view.creative_tab_entry_count() == 1u32
+        assert view.creative_tab_icon_at(s10, 0u32) is .Some(icon)
+            && std.bytes.eq(content.read_str(s10, icon.item_off, icon.item_len), "modb:dust")
+        assert view.creative_tab_entry_at(s10, 0u32) is .Some(entry)
+            && std.bytes.eq(content.read_str(s10, entry.item_off, entry.item_len), "moda:ingot")
 
         // Slot 5 preserves BWIN (from clot_a, 6 B) + BMOD alias + MTAG subtable (app + modb + c:*).
         let s5: [u8] = pack.section_slice(raw, pack.SECT_BIN_TABLES)
@@ -6114,7 +6139,7 @@ test "cli_fuse_merge_clot_vfs_loc_bwin_and_precedence" {
         assert metrics.mrcp2 == 1u64
         assert metrics.mmdl == 1u64
         assert metrics.mloc2 == 5u64
-        assert metrics.mcnt == 5u64
+        assert metrics.mcnt == 6u64
         assert metrics.bwin_bytes == 6u64
         let ijson: str = format_inspect_json(out_path, raw, true, 1.0f64, 2.0f64, metrics)
         assert_valid_json_str(ijson)
@@ -6122,7 +6147,7 @@ test "cli_fuse_merge_clot_vfs_loc_bwin_and_precedence" {
         assert ijson.contains("\"mrcp2\":1")
         assert ijson.contains("\"mmdl\":1")
         assert ijson.contains("\"mloc2\":5")
-        assert ijson.contains("\"mcnt\":5")
+        assert ijson.contains("\"mcnt\":6")
         assert ijson.contains("\"bwin_bytes\":6")
         assert cmd_inspect(["inspect", out_path.clone(), "--json"]) == 0u8
         assert cmd_inspect(["inspect", "-h"]) == 0u8
@@ -6146,7 +6171,7 @@ test "cli_fuse_merge_clot_vfs_loc_bwin_and_precedence" {
                 assert pack.verify_digest(craw) is .Ok { .. }
                 assert value.merged_clot_count == 2u64
                 let cm: ClotSectionMetrics = inspect_clot_metrics(craw)
-                assert cm.assets > 0u64 && cm.mtag > 0u64 && cm.mrcp2 == 1u64 && cm.mmdl == 1u64 && cm.mloc2 == 5u64 && cm.mcnt == 5u64
+                assert cm.assets > 0u64 && cm.mtag > 0u64 && cm.mrcp2 == 1u64 && cm.mmdl == 1u64 && cm.mloc2 == 5u64 && cm.mcnt == 6u64
                 let expected_bwin: u64 = if host_bmod_fourcc() == FOURCC_BWIN { 4u64 } else { 6u64 }
                 assert cm.bwin_bytes == expected_bwin
                 let cs5: [u8] = pack.section_slice(craw, pack.SECT_BIN_TABLES)
@@ -6155,7 +6180,7 @@ test "cli_fuse_merge_clot_vfs_loc_bwin_and_precedence" {
                 let fjson: str = format_fuse_json("compiled.clot", "marrow.lock", "dispatch.blood", value.summary, value.c_tag_count, false, 1.0f64, 0.001f64)
                 assert_valid_json_str(fjson)
                 assert fjson.contains("\"bwin_bytes\":${expected_bwin}")
-                assert fjson.contains("\"mcnt\":5")
+                assert fjson.contains("\"mcnt\":6")
                 assert fjson.contains("\"mloc2\":5")
                 assert fjson.contains("\"mrcp2\":1")
                 assert fjson.contains("\"mmdl\":1")
@@ -6267,6 +6292,30 @@ test "cli_fuse_rejects_corrupt_content_in_either_section" {
         }
         assert bin_err == "bad.clot: corrupt MCNT payload in SECT_BIN_TABLES"
     }
+}
+
+test "cli_fuse_reports_unsupported_content_version_in_either_section" {
+    let header: std.bytes.Bytes = std.bytes.Bytes.new()
+    header.push_u32_le(content.CONTENT_MAGIC)
+    header.push_u32_le(99u32)
+    let unknown: Vec<u8> = std.bytes.Bytes.into_vec(move header)
+    let in_content_defs: pack.ClotBuilder = pack.ClotBuilder.new()
+    in_content_defs.set_section_bytes(pack.SECT_CONTENT_DEFS, 1u32, unknown.view_of())
+    let in_bin_tables: pack.ClotBuilder = pack.ClotBuilder.new()
+    let payloads: Vec<Vec<u8>> = [move unknown]
+    in_bin_tables.set_bin_tables(encode_bin_tables_dir([content.CONTENT_MAGIC], payloads, 0u32, -1i64).view_of())
+    let stage: FuseAssetStage = fuse_stage_new(false)
+    let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+    let .Err { error: defs_err } = fuse_stage_ingest_clot_bytes(mut stage, mut cb, "future.clot", in_content_defs.finish().view_of(), false) else {
+        assert false
+        return
+    }
+    assert defs_err == "future.clot: unsupported MCNT version 99 in SECT_CONTENT_DEFS"
+    let .Err { error: bin_err } = fuse_stage_ingest_clot_bytes(mut stage, mut cb, "future.clot", in_bin_tables.finish().view_of(), false) else {
+        assert false
+        return
+    }
+    assert bin_err == "future.clot: unsupported MCNT version 99 in SECT_BIN_TABLES"
 }
 
 test "cli_fuse_assets_dir_and_upstream_bcfg" {

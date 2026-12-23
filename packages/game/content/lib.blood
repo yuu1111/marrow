@@ -15,8 +15,11 @@ pub const SECT_LOCALIZATION: u64 = 13u64
 /// Little-endian `MCNT` magic word (`0x4D434E54`) at byte offset `0x00` of a content blob.
 pub const CONTENT_MAGIC: u32 = 0x4D434E54u32
 
-/// Binary format version of the `MCNT` content blob header.
+/// Binary format version emitted for content without creative links.
 pub const CONTENT_VERSION: u32 = 1u32
+
+/// Binary format version emitted for content with a trailing creative-links section.
+pub const CONTENT_VERSION_V2: u32 = 2u32
 
 /// Header flag bit indicating a BLAKE3-256 integrity digest is stored at `0x20..0x3F`.
 pub const CONTENT_FLAG_BLAKE3: u32 = 1u32
@@ -48,6 +51,10 @@ pub const CONTENT_FLAG_BLOCK_SHAPES_V2: u32 = 1u32 << 2u32
 /// When clear, no explicit `BlockDef` to `TBL_STATE_PROP` linkage rows are emitted.
 pub const CONTENT_FLAG_BLOCK_STATE_PROPS: u32 = 1u32 << 3u32
 
+/// MCNT v2 flag indicating a trailing `MCTL` creative-links section.
+/// The reserved `u32` at byte offset `0x10C` holds its 8-byte-aligned file offset.
+pub const CONTENT_FLAG_CREATIVE_LINKS: u32 = 1u32 << 4u32
+
 /// Little-endian 4-byte magic word (`"MBSP"`, `0x5053424D`) starting the optional block state-property linkage table.
 pub const BLOCK_STATE_PROP_MAGIC: u32 = 0x5053424Du32
 
@@ -60,7 +67,7 @@ pub const STRIDE_BLOCK_STATE_PROP: u32 = 8u32
 /// Most block-to-state-property links one `MBSP` table can hold, because `prop_start` is a `u16`.
 pub const BLOCK_STATE_PROP_MAX_LINKS: u64 = 65535u64
 
-/// Total number of fixed-stride definition tables in an `MCNT` v1 blob.
+/// Total number of fixed-stride definition tables in either `MCNT` version.
 pub const TABLE_COUNT: u64 = 16u64
 
 /// Fixed `MCNT` header size in bytes (`0x000..0x03F`).
@@ -142,13 +149,13 @@ pub enum ContentError {
     BadTableCount
     /// A table directory entry reported a stride different from the canonical record stride.
     BadStride
-    /// A table directory entry or trailing extension table (`MSHP`, `MSH2`, `MBSP`) was out of bounds, overlapping, unaligned, or invalid.
+    /// A directory entry or trailing extension (`MSHP`, `MSH2`, `MBSP`, `MCTL`) was out of bounds, overlapping, unaligned, or invalid.
     TableOutOfBounds
     /// The string pool or a record string span exceeded the valid bounds.
     PoolOutOfBounds
     /// The stored BLAKE3-256 digest did not match the recomputed digest.
     DigestMismatch
-    /// A packet entry or blob payload string was truncated or malformed (including invalid UTF-8).
+    /// A packet entry, blob payload string, or creative link ID was malformed.
     MalformedPacket
     /// The combined `MBSP` block-to-state-property index pool exceeded `65,535` entries.
     PropPoolOverflow

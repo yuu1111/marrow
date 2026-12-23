@@ -1,0 +1,368 @@
+namespace content
+
+/// Little-endian wire magic for the trailing `MCTL` creative-links section.
+pub const CREATIVE_LINKS_MAGIC: u32 = 0x4C54434Du32
+
+/// Version of the `MCTL` section layout, independent of the enclosing MCNT version.
+pub const CREATIVE_LINKS_VERSION: u32 = 1u32
+
+/// Size of the `MCTL` header: four little-endian `u32` words (magic, version, icon count, entry count).
+pub const CREATIVE_LINKS_HEADER_BYTES: u64 = 16u64
+
+/// Size of an `MCTL` icon row: two MCNT string-pool `(offset, length)` pairs.
+pub const STRIDE_CREATIVE_TAB_ICON_LINK: u64 = 16u64
+
+/// Size of an `MCTL` entry row: three MCNT string-pool `(offset, length)` pairs and a `u32` order.
+pub const STRIDE_CREATIVE_TAB_ENTRY_LINK: u64 = 28u64
+
+priv const MCNT_MCTL_DIR_EXT_OFF: u64 = CONTENT_HEADER_BYTES + TBL_CREATIVE_TAB * MCNT_DIR_ENTRY_BYTES + 12u64
+
+/// Icon item for a tab defined in the same MCNT blob.
+@derive(Copy, Eq)
+pub struct CreativeTabIconLink {
+    /// Pool offset of the full tab ID.
+    pub tab_off: u32
+    /// Byte length of the tab ID.
+    pub tab_len: u32
+    /// Pool offset of the full icon item ID.
+    pub item_off: u32
+    /// Byte length of the icon item ID.
+    pub item_len: u32
+}
+
+/// An ordered addition to both a creative tab and its search view.
+@derive(Copy, Eq)
+pub struct CreativeTabEntryLink {
+    /// Pool offset of the full tab ID.
+    pub tab_off: u32
+    /// Byte length of the tab ID.
+    pub tab_len: u32
+    /// Pool offset of the full item ID.
+    pub item_off: u32
+    /// Byte length of the item ID.
+    pub item_len: u32
+    /// Pool offset of the source mod ID.
+    pub source_mod_off: u32
+    /// Byte length of the source mod ID.
+    pub source_mod_len: u32
+    /// Declared item order within the source mod.
+    pub order: u32
+}
+
+priv struct CreativeIconDraft {
+    pub tab_id: str
+    pub item: u32
+}
+
+@derive(Copy, Eq)
+priv struct CreativeIconIds {
+    pub tab: u32
+    pub item: u32
+}
+
+@derive(Copy, Eq)
+priv struct CreativeEntryDraft {
+    pub tab: u32
+    pub item: u32
+    pub source_mod: u32
+    pub order: u32
+}
+
+@derive(Copy, Eq)
+priv struct CreativeLinksSpan {
+    pub icon_off: u64
+    pub icon_count: u32
+    pub entry_off: u64
+    pub entry_count: u32
+}
+
+priv fn creative_namespace_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-'
+}
+
+priv fn creative_source_mod_valid(raw: [u8]) -> bool {
+    if raw.len() == 0u64 { return false }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if !creative_namespace_byte(raw[i]) { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn creative_full_id_valid(raw: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < raw.len() && creative_namespace_byte(raw[i]) { i += 1u64 }
+    if i == 0u64 || i + 1u64 >= raw.len() || raw[i] != ':' { return false }
+    i += 1u64
+    while i < raw.len() {
+        if !creative_namespace_byte(raw[i]) && raw[i] != '/' { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Sets the icon of a tab defined in this builder, replacing any prior icon for that tab.
+/// Requires full lowercase resource IDs; the icon item may come from another pack.
+/// The tab definition can be added later but must exist when the builder is finalized.
+pub fn ContentPackBuilder.set_creative_tab_icon(
+    mut b: ContentPackBuilder, tab_id: str, item_id: str
+) -> Result<(), ContentError> {
+    if !creative_full_id_valid(tab_id) || !creative_full_id_valid(item_id) {
+        return .Err(.MalformedPacket)
+    }
+    let item: u32 = match b.creative_icon_item_index.lookup(item_id) {
+        .Some { value } => value,
+        .None => {
+            if b.creative_icon_items.len() >= MCNT_U32_MAX_U64 { return .Err(.PoolOutOfBounds) }
+            let idx: u32 = b.creative_icon_items.len().to_u32()
+            b.creative_icon_item_index.insert(item_id.clone(), idx)
+            b.creative_icon_items.push(item_id.clone())
+            idx
+        },
+    }
+    if b.creative_icon_index.lookup(tab_id) is .Some(idx) {
+        b.creative_icons[idx].item = item
+    } else {
+        b.creative_icon_index.insert(tab_id.clone(), b.creative_icons.len())
+        b.creative_icons.push(CreativeIconDraft { tab_id: tab_id.clone(), item: item })
+    }
+    .Ok(())
+}
+
+/// Appends a creative-tab entry with default visibility in the tab and search view.
+/// Tab and item may come from other packs. Both require full lowercase resource IDs;
+/// the source mod uses lowercase namespace characters. Identical entries are coalesced.
+pub fn ContentPackBuilder.add_creative_tab_entry(
+    mut b: ContentPackBuilder, tab_id: str, item_id: str, source_mod: str, order: u32
+) -> Result<(), ContentError> {
+    if !creative_full_id_valid(tab_id) || !creative_full_id_valid(item_id) || !creative_source_mod_valid(source_mod) {
+        return .Err(.MalformedPacket)
+    }
+    let tab: u32 = intern_string(mut b.pool_strs, mut b.pool_map, tab_id)
+    let item: u32 = intern_string(mut b.pool_strs, mut b.pool_map, item_id)
+    let source: u32 = intern_string(mut b.pool_strs, mut b.pool_map, source_mod)
+    b.creative_entries.push(CreativeEntryDraft { tab: tab, item: item, source_mod: source, order: order })
+    .Ok(())
+}
+
+priv fn compare_creative_u32(a: u32, b: u32) -> Ordering {
+    if a < b { return Ordering.Less }
+    if a > b { return Ordering.Greater }
+    Ordering.Equal
+}
+
+priv fn push_creative_str_span(mut out: std.bytes.Bytes, span: StrSpan) {
+    out.push_u32_le(span.off)
+    out.push_u32_le(span.len)
+}
+
+priv fn compare_creative_drafts(a: CreativeEntryDraft, b: CreativeEntryDraft, spans: Vec<StrSpan>) -> Ordering {
+    let t: Ordering = compare_creative_u32(spans[a.tab.to_u64()].off, spans[b.tab.to_u64()].off)
+    if t != Ordering.Equal { return t }
+    let m: Ordering = compare_creative_u32(spans[a.source_mod.to_u64()].off, spans[b.source_mod.to_u64()].off)
+    if m != Ordering.Equal { return m }
+    let o: Ordering = compare_creative_u32(a.order, b.order)
+    if o != Ordering.Equal { return o }
+    compare_creative_u32(spans[a.item.to_u64()].off, spans[b.item.to_u64()].off)
+}
+
+priv fn emit_creative_links(
+    mut out: std.bytes.Bytes, mut icons: Vec<CreativeIconIds>, mut entries: Vec<CreativeEntryDraft>, spans: Vec<StrSpan>
+) -> Result<u32, ContentError> {
+    let ic: u64 = icons.len()
+    let ec: u64 = entries.len()
+    if ic == 0u64 && ec == 0u64 { return .Ok(0u32) }
+    pad_8(mut out)
+    let at: u64 = out.len()
+    if at > MCNT_U32_MAX_U64 || ic > MCNT_U32_MAX_U64 || ec > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    if ic > 1u64 {
+        let islice = icons.items.slice_mut(0u64, ic)
+        std.slice.sort_by(mut islice, |a: CreativeIconIds, b: CreativeIconIds| -> Ordering {
+            compare_creative_u32(spans[a.tab.to_u64()].off, spans[b.tab.to_u64()].off)
+        })
+    }
+    if ec > 1u64 {
+        let eslice = entries.items.slice_mut(0u64, ec)
+        std.slice.sort_by(mut eslice, |a: CreativeEntryDraft, b: CreativeEntryDraft| -> Ordering {
+            compare_creative_drafts(a, b, spans)
+        })
+    }
+    out.push_u32_le(CREATIVE_LINKS_MAGIC)
+    out.push_u32_le(CREATIVE_LINKS_VERSION)
+    out.push_u32_le(ic.to_u32())
+    out.push_u32_le(0u32)
+    let i: u64 = 0u64
+    while i < ic {
+        let icon: CreativeIconIds = icons[i]
+        push_creative_str_span(mut out, spans[icon.tab.to_u64()])
+        push_creative_str_span(mut out, spans[icon.item.to_u64()])
+        i += 1u64
+    }
+    let count: u32 = 0u32
+    i = 0u64
+    while i < ec {
+        let entry: CreativeEntryDraft = entries[i]
+        if i == 0u64 || entry != entries[i - 1u64] {
+            push_creative_str_span(mut out, spans[entry.tab.to_u64()])
+            push_creative_str_span(mut out, spans[entry.item.to_u64()])
+            push_creative_str_span(mut out, spans[entry.source_mod.to_u64()])
+            out.push_u32_le(entry.order)
+            count += 1u32
+        }
+        i += 1u64
+    }
+    out.put_u32_le(at + 12u64, count)
+    .Ok(at.to_u32())
+}
+
+priv fn validate_creative_links_header(raw: [u8], layout: DirLayout, last_end: u64) -> Result<CreativeLinksSpan, ContentError> {
+    if (layout.flags & CONTENT_FLAG_CREATIVE_LINKS) == 0u32 {
+        return .Ok(CreativeLinksSpan { icon_off: 0u64, icon_count: 0u32, entry_off: 0u64, entry_count: 0u32 })
+    }
+    let at: u64 = wire.get_u32_le(raw, MCNT_MCTL_DIR_EXT_OFF).to_u64()
+    if at < last_end || (at & MCNT_ALIGN_MASK) != 0u64 || at > layout.total || CREATIVE_LINKS_HEADER_BYTES > layout.total - at {
+        return .Err(.TableOutOfBounds)
+    }
+    if wire.get_u32_le(raw, at) != CREATIVE_LINKS_MAGIC { return .Err(.BadMagic) }
+    if wire.get_u32_le(raw, at + 4u64) != CREATIVE_LINKS_VERSION { return .Err(.BadVersion) }
+    let ic: u32 = wire.get_u32_le(raw, at + 8u64)
+    let ec: u32 = wire.get_u32_le(raw, at + 12u64)
+    let icons: u64 = at + CREATIVE_LINKS_HEADER_BYTES
+    let entries: u64 = icons + ic.to_u64() * STRIDE_CREATIVE_TAB_ICON_LINK
+    let end: u64 = entries + ec.to_u64() * STRIDE_CREATIVE_TAB_ENTRY_LINK
+    if (ic == 0u32 && ec == 0u32) || ic.to_u64() > layout.tab_cnt[TBL_CREATIVE_TAB] || end != layout.total {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(CreativeLinksSpan { icon_off: icons, icon_count: ic, entry_off: entries, entry_count: ec })
+}
+
+priv fn decode_creative_icon_link(raw: [u8], at: u64) -> CreativeTabIconLink {
+    CreativeTabIconLink {
+        tab_off: wire.get_u32_le(raw, at)
+        tab_len: wire.get_u32_le(raw, at + 4u64)
+        item_off: wire.get_u32_le(raw, at + 8u64)
+        item_len: wire.get_u32_le(raw, at + 12u64)
+    }
+}
+
+priv fn decode_creative_entry_link(raw: [u8], at: u64) -> CreativeTabEntryLink {
+    CreativeTabEntryLink {
+        tab_off: wire.get_u32_le(raw, at)
+        tab_len: wire.get_u32_le(raw, at + 4u64)
+        item_off: wire.get_u32_le(raw, at + 8u64)
+        item_len: wire.get_u32_le(raw, at + 12u64)
+        source_mod_off: wire.get_u32_le(raw, at + 16u64)
+        source_mod_len: wire.get_u32_le(raw, at + 20u64)
+        order: wire.get_u32_le(raw, at + 24u64)
+    }
+}
+
+priv fn creative_str_bytes(raw: [u8], layout: DirLayout, span: StrSpan) -> [u8] from { raw } {
+    let o: u64 = span.off.to_u64()
+    let l: u64 = span.len.to_u64()
+    if l == 0u64 || o > layout.pool_len || l > layout.pool_len - o { return raw[0u64..0u64] }
+    let at: u64 = layout.pool_off + o
+    if o + l < layout.pool_len && (raw[at + l] & 0xC0u8) == 0x80u8 { return raw[0u64..0u64] }
+    raw[at..at + l]
+}
+
+priv fn creative_has_local_tab(raw: [u8], layout: DirLayout, tab: [u8]) -> bool {
+    let span = TableSpan { off: layout.tab_off[TBL_CREATIVE_TAB], count: layout.tab_cnt[TBL_CREATIVE_TAB], stride: layout.tab_stride[TBL_CREATIVE_TAB] }
+    let hash: u64 = std.hash.xxh64(tab, 0u64)
+    let start: u32 = match lower_bound_hash(raw, span, hash) {
+        .Some { value } => value,
+        .None => return false,
+    }
+    let i: u64 = start.to_u64()
+    while i < span.count {
+        let at: u64 = span.off + i * span.stride
+        if wire.get_u64_le(raw, at) != hash { return false }
+        let id: StrSpan = StrSpan { off: wire.get_u32_le(raw, at + 8u64), len: wire.get_u32_le(raw, at + 12u64) }
+        if std.bytes.eq(creative_str_bytes(raw, layout, id), tab) { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn compare_creative_links(raw: [u8], layout: DirLayout, a: CreativeTabEntryLink, b: CreativeTabEntryLink) -> Ordering {
+    let t: Ordering = cmp_bytes_lex(
+        creative_str_bytes(raw, layout, StrSpan { off: a.tab_off, len: a.tab_len }),
+        creative_str_bytes(raw, layout, StrSpan { off: b.tab_off, len: b.tab_len }))
+    if t != Ordering.Equal { return t }
+    let m: Ordering = cmp_bytes_lex(
+        creative_str_bytes(raw, layout, StrSpan { off: a.source_mod_off, len: a.source_mod_len }),
+        creative_str_bytes(raw, layout, StrSpan { off: b.source_mod_off, len: b.source_mod_len }))
+    if m != Ordering.Equal { return m }
+    let o: Ordering = compare_creative_u32(a.order, b.order)
+    if o != Ordering.Equal { return o }
+    cmp_bytes_lex(
+        creative_str_bytes(raw, layout, StrSpan { off: a.item_off, len: a.item_len }),
+        creative_str_bytes(raw, layout, StrSpan { off: b.item_off, len: b.item_len }))
+}
+
+priv fn validate_creative_links_body(raw: [u8], layout: DirLayout, span: CreativeLinksSpan) -> Result<(), ContentError> {
+    if span.icon_count == 0u32 && span.entry_count == 0u32 { return .Ok(()) }
+    let tab_off: u64 = layout.tab_off[TBL_CREATIVE_TAB]
+    let tab_stride: u64 = layout.tab_stride[TBL_CREATIVE_TAB]
+    let row_idx: u64 = 1u64
+    while row_idx < layout.tab_cnt[TBL_CREATIVE_TAB] {
+        let at: u64 = tab_off + row_idx * tab_stride
+        if wire.get_u64_le(raw, at - tab_stride) > wire.get_u64_le(raw, at) { return .Err(.TableOutOfBounds) }
+        row_idx += 1u64
+    }
+    let i: u64 = 0u64
+    let prev_tab: StrSpan = StrSpan { off: 0u32, len: 0u32 }
+    while i < span.icon_count.to_u64() {
+        let icon = decode_creative_icon_link(raw, span.icon_off + i * STRIDE_CREATIVE_TAB_ICON_LINK)
+        let cur_tab = StrSpan { off: icon.tab_off, len: icon.tab_len }
+        let tab: [u8] = creative_str_bytes(raw, layout, cur_tab)
+        let item: [u8] = creative_str_bytes(raw, layout, StrSpan { off: icon.item_off, len: icon.item_len })
+        if !creative_full_id_valid(tab) || !creative_full_id_valid(item) || !creative_has_local_tab(raw, layout, tab) {
+            return .Err(.MalformedPacket)
+        }
+        if i > 0u64 && cmp_bytes_lex(creative_str_bytes(raw, layout, prev_tab), tab) != Ordering.Less {
+            return .Err(.TableOutOfBounds)
+        }
+        prev_tab = cur_tab
+        i += 1u64
+    }
+    i = 0u64
+    while i < span.entry_count.to_u64() {
+        let at: u64 = span.entry_off + i * STRIDE_CREATIVE_TAB_ENTRY_LINK
+        let row = decode_creative_entry_link(raw, at)
+        let tab: [u8] = creative_str_bytes(raw, layout, StrSpan { off: row.tab_off, len: row.tab_len })
+        let item: [u8] = creative_str_bytes(raw, layout, StrSpan { off: row.item_off, len: row.item_len })
+        let src: [u8] = creative_str_bytes(raw, layout, StrSpan { off: row.source_mod_off, len: row.source_mod_len })
+        if !creative_full_id_valid(tab) || !creative_full_id_valid(item) || !creative_source_mod_valid(src) {
+            return .Err(.MalformedPacket)
+        }
+        if i > 0u64 {
+            let prev = decode_creative_entry_link(raw, at - STRIDE_CREATIVE_TAB_ENTRY_LINK)
+            if compare_creative_links(raw, layout, prev, row) != Ordering.Less { return .Err(.TableOutOfBounds) }
+        }
+        i += 1u64
+    }
+    .Ok(())
+}
+
+/// Returns the number of icon links, zero for MCNT v1.
+pub fn ContentPackView.creative_tab_icon_count(v: ContentPackView) -> u32 { v.creative_links.icon_count }
+
+/// Reads an icon link by index in lexical tab ID order. `raw` must be the blob used to open `v`.
+pub fn ContentPackView.creative_tab_icon_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<CreativeTabIconLink> {
+    if raw.len() < v.total_bytes || idx >= v.creative_links.icon_count { return .None }
+    .Some(decode_creative_icon_link(raw, v.creative_links.icon_off + idx.to_u64() * STRIDE_CREATIVE_TAB_ICON_LINK))
+}
+
+/// Returns the number of tab entry links, zero for MCNT v1.
+pub fn ContentPackView.creative_tab_entry_count(v: ContentPackView) -> u32 { v.creative_links.entry_count }
+
+/// Reads an entry by index in tab, source mod, declared order, then item ID order.
+/// `raw` must be the blob used to open `v`.
+pub fn ContentPackView.creative_tab_entry_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<CreativeTabEntryLink> {
+    if raw.len() < v.total_bytes || idx >= v.creative_links.entry_count { return .None }
+    .Some(decode_creative_entry_link(raw, v.creative_links.entry_off + idx.to_u64() * STRIDE_CREATIVE_TAB_ENTRY_LINK))
+}
