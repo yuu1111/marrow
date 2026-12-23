@@ -2477,7 +2477,7 @@ public final class VirtualPackV2 {
         }
         if (mcnt.length < ItemDef88.MCNT_HEADER_AND_DIR_BYTES
             || Xxh64.le32(mcnt, 0) != ItemDef88.MCNT_MAGIC
-            || Xxh64.le32(mcnt, 4) != ItemDef88.MCNT_VERSION
+            || !ItemDef88.isSupportedMcntVersion(Xxh64.le32(mcnt, 4))
             || Xxh64.le32(mcnt, 12) != ItemDef88.MCNT_TABLE_COUNT) {
             warnMalformedMcntBlockTable("invalid header");
             return Collections.emptySet();

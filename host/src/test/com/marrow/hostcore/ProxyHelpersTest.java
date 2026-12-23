@@ -113,6 +113,7 @@ public final class ProxyHelpersTest {
         testWorldIdMap17FileNeverLosesIds();
         testWorldIdMap17SkipsReservedRangesAndSyncs1000Blocks();
         testItemDef88GoldenAndAll88Bytes();
+        testMcntV2PreservesBaseContent();
         testPortFallbackAndOversizedIdFile();
         System.out.println("[ProxyHelpersTest] PASS (" + passed + " checks)");
     }
@@ -1142,6 +1143,39 @@ public final class ProxyHelpersTest {
         expectIllegalArg(new Runnable() {
             @Override public void run() { ItemDef88.decodeTableFromMcnt(badStride); }
         }, "bad TBL_ITEM stride rejected");
+    }
+
+    private static void testMcntV2PreservesBaseContent() {
+        byte[] v1 = hex(GOLDEN_MCNT_HEX);
+        int mctl = v1.length;
+        byte[] v2 = Arrays.copyOf(v1, mctl + 44);
+        putU32Le(v2, 4, 2);
+        putU32Le(v2, 8, (le32(v1, 8) & ~1) | (1 << 4));
+        putU32Le(v2, 16, v2.length);
+        Arrays.fill(v2, 32, 64, (byte) 0);
+        putU32Le(v2, 0x10c, mctl);
+        putU32Le(v2, mctl, 0x4c54434d);
+        putU32Le(v2, mctl + 4, 1);
+        putU32Le(v2, mctl + 12, 1);
+        putU32Le(v2, mctl + 20, 24);
+        putU32Le(v2, mctl + 28, 24);
+        putU32Le(v2, mctl + 36, 7);
+
+        ItemDef88[] items = ItemDef88.decodeTableFromMcnt(v2, 7);
+        check(items.length == 1 && items[0].defId == 7
+                && "enderio:dark_steel_plate".equals(items[0].id) && items[0].maxStack == 16,
+                "MCNT v2 decodes the fixed item table and string pool");
+        double[][] boxes = Msh2ShapeReader.parseFromMcnt(v2).lookupOutline(0, 2);
+        check(boxes != null && boxes.length == 1 && boxes[0][0] == 20.0 / 64.0,
+                "MCNT v2 decodes embedded MSH2 before trailing MCTL");
+
+        for (int version : new int[] {0, 3, -1}) {
+            final byte[] unsupported = v2.clone();
+            putU32Le(unsupported, 4, version);
+            expectIllegalArg(new Runnable() {
+                @Override public void run() { ItemDef88.decodeTableFromMcnt(unsupported); }
+            }, "unsupported MCNT version rejected: " + Integer.toUnsignedString(version));
+        }
     }
 
     // -----------------------------------------------------------------------

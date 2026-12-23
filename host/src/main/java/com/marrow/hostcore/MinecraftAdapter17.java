@@ -7240,13 +7240,13 @@ public final class MinecraftAdapter17 implements
         return parseMcntBlocks(raw, 0);
     }
 
-    /** Decodes block definitions from an {@code MCNT} v1 section buffer starting at {@code defOffset}. */
+    /** Decodes block definitions from an {@code MCNT} section buffer starting at {@code defOffset}. */
     public static BlockDef17[] parseMcntBlocks(byte[] raw, int defOffset) {
         if (raw == null || raw.length < ItemDef88.MCNT_HEADER_AND_DIR_BYTES) {
             return new BlockDef17[0];
         }
         if (Xxh64.le32(raw, 0) != ItemDef88.MCNT_MAGIC
-            || Xxh64.le32(raw, 4) != ItemDef88.MCNT_VERSION
+            || !ItemDef88.isSupportedMcntVersion(Xxh64.le32(raw, 4))
             || Xxh64.le32(raw, 12) != ItemDef88.MCNT_TABLE_COUNT) {
             return new BlockDef17[0];
         }

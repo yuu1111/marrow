@@ -1038,7 +1038,8 @@ public final class MinecraftAdapter21
         SymbolTable symbols = runtime.symbolTable();
         boolean dedicated = runtime.isDedicatedServer();
         creativeVanillaFallback21 = false;
-        if (!dedicated && CreativeTabRegistration21.hasMarkedTabs(readAllClotSectionBytes(HostCoreRuntime.SECT_CONTENT_DEFS))) {
+        if (!dedicated && CreativeTabRegistration21.hasCreativeLinks(
+                readAllClotSectionBytes(HostCoreRuntime.SECT_CONTENT_DEFS), diag)) {
             try {
                 CreativeTabPaging21.installVanillaFallback(symbols, resolveGameClassLoader());
                 creativeVanillaFallback21 = true;
@@ -10132,6 +10133,7 @@ public final class MinecraftAdapter21
                 registeredEntityTypesByDefId.clear();
                 customEntitiesFromMcnt = false;
             }
+            registerCreativeLinks21(validMcnts, cl);
             return true;
         }
         SymbolTable sym = runtime.symbolTable();
@@ -10161,6 +10163,7 @@ public final class MinecraftAdapter21
         }
         registerEntitiesAndEffects(cl, sym, entities, effects);
         if (blocks.length == 0 && items.length == 0) {
+            registerCreativeLinks21(validMcnts, cl);
             return true;
         }
 
@@ -10600,18 +10603,7 @@ public final class MinecraftAdapter21
             registeredBlockCount += nBlk;
             registeredItemCount += nItm;
             boolean complete = !missingFactory && rowFailures == 0 && failedBlk == 0 && failedItm == 0;
-            if (complete && creativeVanillaFallback21 && CreativeTabRegistration21.hasMarkedTabs(validMcnts)) {
-                try {
-                    CreativeTabPaging21 paging = CreativeTabPaging21.prepare(creativeRegistration21,
-                        runtime.symbolTable(), cl, diag);
-                    creativeRegistration21.register(validMcnts, registeredItemsById, runtime.symbolTable(), cl, diag);
-                    if (!creativeRegistration21.tabs().isEmpty()) {
-                        MarrowBridge.creativePagingHook21 = paging;
-                    }
-                } catch (ReflectiveOperationException | IllegalStateException | LinkageError e) {
-                    diag.warn("MC21_CREATIVE_PAGE_BIND", String.valueOf(e));
-                }
-            }
+            registerCreativeLinks21(validMcnts, cl);
             if (nBlk + nItm > 0 || rowFailures > 0 || missingFactory) {
                 diag.info("MC21_CONTENT_REGISTERED",
                     "Registered content: blocks=" + nBlk + " items=" + nItm
@@ -10626,6 +10618,22 @@ public final class MinecraftAdapter21
             diag.error("MC21_CONTENT_REG_FAIL", "Content registration failed: " + t);
             return false;
         }
+    }
+
+    private void registerCreativeLinks21(List<byte[]> sections, ClassLoader cl) {
+        SymbolTable symbols = runtime.symbolTable();
+        if (runtime.isDedicatedServer() || symbols == null || cl == null
+                || !CreativeTabRegistration21.hasCreativeLinks(sections, diag)) return;
+        CreativeTabPaging21 paging = null;
+        if (creativeVanillaFallback21) {
+            try {
+                paging = CreativeTabPaging21.prepare(creativeRegistration21, symbols, cl, diag);
+            } catch (ReflectiveOperationException | IllegalStateException | LinkageError e) {
+                diag.warn("MC21_CREATIVE_PAGE_BIND", String.valueOf(e));
+            }
+        }
+        creativeRegistration21.register(sections, registeredItemsById, symbols, cl, diag, paging != null);
+        if (paging != null && !creativeRegistration21.tabs().isEmpty()) MarrowBridge.creativePagingHook21 = paging;
     }
 
     private void recordCreativeItem(Object item) {
@@ -13595,7 +13603,7 @@ public final class MinecraftAdapter21
             return new BlockDef[0];
         }
         if (Xxh64.le32(raw, 0) != ItemDef88.MCNT_MAGIC
-            || Xxh64.le32(raw, 4) != ItemDef88.MCNT_VERSION
+            || !ItemDef88.isSupportedMcntVersion(Xxh64.le32(raw, 4))
             || Xxh64.le32(raw, 12) != ItemDef88.MCNT_TABLE_COUNT) {
             return new BlockDef[0];
         }

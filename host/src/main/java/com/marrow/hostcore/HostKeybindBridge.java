@@ -240,7 +240,7 @@ public final class HostKeybindBridge {
         if (Xxh64.le32(mcntRaw, 0) != ItemDef88.MCNT_MAGIC) {
             throw new IllegalArgumentException("invalid MCNT: bad magic");
         }
-        if (Xxh64.le32(mcntRaw, 4) != ItemDef88.MCNT_VERSION) {
+        if (!ItemDef88.isSupportedMcntVersion(Xxh64.le32(mcntRaw, 4))) {
             throw new IllegalArgumentException("invalid MCNT: unsupported version");
         }
         if (Xxh64.le32(mcntRaw, 12) != ItemDef88.MCNT_TABLE_COUNT) {

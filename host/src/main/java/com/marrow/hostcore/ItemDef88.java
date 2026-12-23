@@ -49,6 +49,8 @@ public final class ItemDef88 {
     /** MCNT v1 format version (1). */
     public static final int MCNT_VERSION = 1;
 
+    static final int MCNT_VERSION_V2 = 2;
+
     /** MCNT v1 fixed header size (64 bytes). */
     public static final int MCNT_HEADER_BYTES = 64;
 
@@ -279,7 +281,14 @@ public final class ItemDef88 {
     }
 
     /**
-     * Decodes the entire {@code TBL_ITEM} table from an {@code MCNT} v1 blob starting at
+     * Tests whether the MCNT version uses the supported fixed table layout.
+     */
+    public static boolean isSupportedMcntVersion(int version) {
+        return version == MCNT_VERSION || version == MCNT_VERSION_V2;
+    }
+
+    /**
+     * Decodes the entire {@code TBL_ITEM} table from an {@code MCNT} blob starting at
      * definition index {@code 0}.
      *
      * @throws IllegalArgumentException if the MCNT header, string pool, or item table directory is invalid
@@ -289,11 +298,11 @@ public final class ItemDef88 {
     }
 
     /**
-     * Decodes the entire {@code TBL_ITEM} table from an {@code MCNT} v1 blob, assigning sequential
+     * Decodes the entire {@code TBL_ITEM} table from an {@code MCNT} blob, assigning sequential
      * {@link #defId} values starting at {@code baseDefIndex} so multiple unmerged {@code .clot}
      * sections do not collide at index {@code 0}.
      *
-     * @param mcntRaw      raw {@code MCNT} v1 bytes.
+     * @param mcntRaw      raw {@code MCNT} bytes.
      * @param baseDefIndex non-negative cumulative offset added to each row's zero-based index.
      * @throws IllegalArgumentException if {@code baseDefIndex} is negative, overflows {@code int},
      *                                  or the MCNT header, string pool, or item table directory is invalid
@@ -308,7 +317,7 @@ public final class ItemDef88 {
         if (le32(mcntRaw, 0) != MCNT_MAGIC) {
             throw new IllegalArgumentException("invalid MCNT: bad magic");
         }
-        if (le32(mcntRaw, 4) != MCNT_VERSION) {
+        if (!isSupportedMcntVersion(le32(mcntRaw, 4))) {
             throw new IllegalArgumentException("invalid MCNT: unsupported version");
         }
         if (le32(mcntRaw, 12) != MCNT_TABLE_COUNT) {

@@ -347,6 +347,71 @@ public final class CreativeTabBridge {
     // Minecraft 1.21.1 & 26.1.2 (CreativeModeTab / CreativeModeTabs)
     // -------------------------------------------------------------------------
 
+    static boolean appendCreativeEntries21(
+        SymbolTable syms, ClassLoader cl, Object tab, List<Object> items, HostDiagRing diag
+    ) {
+        final String operation = "1.21.1 CreativeModeTab.displayItemsGenerator append";
+        if (syms == null || cl == null) {
+            warn(diag, DIAG_CLASS_MISSING, operation + ": missing SymbolTable or class loader");
+            return false;
+        }
+        if (tab == null || items == null || items.isEmpty()) {
+            warn(diag, DIAG_TARGET_MISSING, operation + ": missing target tab or items");
+            return false;
+        }
+        try {
+            Class<?> clsTab = loadMappedClass(syms, cl, MC_CREATIVE_MODE_TAB);
+            Class<?> clsItem = loadMappedClass(syms, cl, MC_ITEM);
+            Class<?> clsItemStack = loadMappedClass(syms, cl, MC_ITEM_STACK);
+            if (clsTab == null || clsItem == null || clsItemStack == null) {
+                warn(diag, DIAG_CLASS_MISSING, operation + ": missing classes (tab=" + (clsTab == null)
+                    + ", item=" + (clsItem == null) + ", stack=" + (clsItemStack == null) + ")");
+                return false;
+            }
+            if (!clsTab.isInstance(tab)) {
+                warn(diag, DIAG_TARGET_MISSING, operation + ": unexpected tab type " + tab.getClass().getName());
+                return false;
+            }
+            for (int i = 0; i < items.size(); i++) {
+                if (!clsItem.isInstance(items.get(i))) {
+                    warn(diag, DIAG_POPULATE_WARN, operation + ": expected a registered Item at index " + i);
+                    return false;
+                }
+            }
+            TabLayout layout = TabLayout.inspect(syms, clsTab, clsItemStack, diag);
+            if (layout.generatorField == null || layout.generatorInterface == null
+                || layout.generatorAcceptMethod == null) {
+                warn(diag, DIAG_TARGET_MISSING, operation + ": generator field or functional method unavailable");
+                return false;
+            }
+            if (layout.outputAcceptStack == null
+                && (layout.outputAcceptStackVis == null || layout.defaultTabVisibility == null)) {
+                warn(diag, DIAG_TARGET_MISSING, operation + ": Output.accept(ItemStack) binding unavailable");
+                return false;
+            }
+            Class<?> clsItemLike = loadMappedClass(syms, cl, MC_ITEM_LIKE);
+            StackFactory stackFactory = StackFactory.bind(syms, clsItem, clsItemLike, clsItemStack, diag);
+            MethodHandle stackGetItem = bindStackGetItem(syms, clsItemStack, MC_ITEM_STACK, clsItem, MC_ITEM, diag);
+            if (stackFactory == null || stackGetItem == null) {
+                warn(diag, DIAG_CLASS_MISSING, operation + ": ItemStack API unavailable (factory="
+                    + (stackFactory != null) + ", getItem=" + (stackGetItem != null) + ")");
+                return false;
+            }
+            List<Object> added = installOrAppendGenerator(
+                tab, items, layout, clsItemStack, stackGetItem, stackFactory, diag);
+            if (added == null) {
+                return false;
+            }
+            info(diag, DIAG_POPULATED, operation + ": installed (added=" + added.size()
+                + ", requested=" + items.size() + ")");
+            return true;
+        } catch (Throwable t) {
+            rethrowIfFatal(t);
+            warn(diag, DIAG_POPULATE_WARN, operation + ": binding failed: " + t);
+            return false;
+        }
+    }
+
     private static int populateModern(
         int mcVersion,
         SymbolTable syms,
@@ -493,8 +558,10 @@ public final class CreativeTabBridge {
             && (layout.outputAcceptStack != null || layout.outputAcceptStackVis != null)) {
             List<Object> addedToGen = installOrAppendGenerator(
                 tab, items, layout, clsItemStack, stackGetItem, stackFactory, diag);
-            for (int i = 0; i < addedToGen.size(); i++) {
-                added.put(addedToGen.get(i), Boolean.TRUE);
+            if (addedToGen != null) {
+                for (int i = 0; i < addedToGen.size(); i++) {
+                    added.put(addedToGen.get(i), Boolean.TRUE);
+                }
             }
         }
 
@@ -525,7 +592,8 @@ public final class CreativeTabBridge {
         try {
             Object current = layout.generatorField.get(tab);
             if (current == null) {
-                return java.util.Collections.emptyList();
+                warn(diag, DIAG_POPULATE_WARN, "CreativeModeTab.displayItemsGenerator is null");
+                return null;
             }
             if (Proxy.isProxyClass(current.getClass())) {
                 InvocationHandler ih = Proxy.getInvocationHandler(current);
@@ -559,8 +627,8 @@ public final class CreativeTabBridge {
         } catch (Throwable t) {
             rethrowIfFatal(t);
             warn(diag, DIAG_POPULATE_WARN,
-                "Could not wrap CreativeModeTab.displayItemsGenerator; relying on displayItems append: " + t);
-            return java.util.Collections.emptyList();
+                "Could not wrap CreativeModeTab.displayItemsGenerator: " + t);
+            return null;
         }
     }
 

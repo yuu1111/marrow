@@ -108,7 +108,6 @@ public final class Msh2ShapeReader {
     public static final int MCNT_FLAG_BLOCK_SHAPES_V2 = 1 << 2;
 
     private static final int MCNT_MAGIC = 0x4D434E54;
-    private static final int MCNT_VERSION = 1;
     private static final int MCNT_HEADER_BYTES = 64;
     private static final int MCNT_DIR_ENTRY_BYTES = 16;
     private static final int MCNT_TABLE_COUNT = 16;
@@ -341,7 +340,7 @@ public final class Msh2ShapeReader {
     }
 
     /**
-     * Extracts and verifies the optional embedded {@code MSH2} v1 table from an {@code MCNT} v1 blob.
+     * Extracts and verifies the optional embedded {@code MSH2} v1 table from an {@code MCNT} blob.
      *
      * @return parsed reader, or {@code null} if {@code CONTENT_FLAG_BLOCK_SHAPES_V2} is clear
      * @throws IllegalArgumentException if the MCNT envelope or embedded MSH2 table is malformed
@@ -353,7 +352,7 @@ public final class Msh2ShapeReader {
         if (le32(mcntRaw, 0) != MCNT_MAGIC) {
             throw new IllegalArgumentException("invalid MCNT: bad magic");
         }
-        if (le32(mcntRaw, 4) != MCNT_VERSION) {
+        if (!ItemDef88.isSupportedMcntVersion(le32(mcntRaw, 4))) {
             throw new IllegalArgumentException("invalid MCNT: unsupported version");
         }
         int hdrFlags = le32(mcntRaw, 8);

@@ -26,7 +26,7 @@ import java.util.zip.CRC32;
  *
  * <p>Builds a throwaway Blood binary ({@code dumper-bin} / {@code dumper-bin.exe}) inside a
  * temporary directory against copied workspace packages using a private {@code --db}, exchanges
- * raw binary fixtures across all 8 shared wire contracts, reports exact byte offsets and values
+ * raw binary fixtures across all 9 shared wire contracts, reports exact byte offsets and values
  * on any divergence, and removes the temporary directory in {@code finally}:
  * <ol>
  *   <li>{@link ChunkIngestBridge} vs {@code packages/engine/chunk/ingest.blood}</li>
@@ -40,6 +40,7 @@ import java.util.zip.CRC32;
  *       vs {@code packages/core/wire}</li>
  *   <li>{@link VesselMmdl2Exporter} {@code MMD2} wire constants vs
  *       {@code packages/engine/chunk/mmdl2_codec.blood}</li>
+ *   <li>{@link CreativeTabLinks} vs {@code packages/game/content} {@code ContentPackBuilder}</li>
  * </ol>
  *
  * <p>Flags: {@code --require-real} (fail if {@code blood} or workspace root is missing),
@@ -177,6 +178,7 @@ public final class CrossLangWireTest {
             verifyHostAbiSourceIsGenerated(repoRoot, ioDir);
             verifyContract7SynthMouseAndShaderState(ioDir, fx);
             verifyContract8Mmdl2Constants(ioDir);
+            verifyContract9CreativeTabLinks(ioDir);
         } finally {
             try {
                 backend.shutdown();
@@ -1538,6 +1540,63 @@ public final class CrossLangWireTest {
         checkEq(c.length, p, "C8 c8_mmdl2_consts.bin exact size");
     }
 
+    private static void verifyContract9CreativeTabLinks(Path ioDir) throws IOException {
+        System.out.println("[C9] MCNT v2 creative tab links");
+        byte[] v1 = Files.readAllBytes(ioDir.resolve("c3_mcnt.bin"));
+        checkEq(1L, le32(v1, 4), "C9 existing MCNT without links is v1");
+        CreativeTabLinks legacy = CreativeTabLinks.decode(v1);
+        check(legacy.tabs.isEmpty() && legacy.icons.isEmpty() && legacy.entries.isEmpty(),
+            "C9 existing MCNT v1 contributes no creative links");
+
+        byte[] v2 = Files.readAllBytes(ioDir.resolve("c9_mcnt.bin"));
+        checkEq(2L, le32(v2, 4), "C9 MCNT with links is v2");
+        CreativeTabLinks links = CreativeTabLinks.decode(v2);
+        checkEq(1L, links.tabs.size(), "C9 one tab declaration");
+        if (links.tabs.size() == 1) {
+            CreativeTabLinks.Tab tab = links.tabs.get(0);
+            check("marrow_test:workshop".equals(tab.id), "C9 named tab ID");
+            check("itemGroup.marrow_test.workshop".equals(tab.title), "C9 tab title");
+            checkEq(0x8003L, tab.sortOrder, "C9 unsigned tab sort order");
+        }
+        checkEq(1L, links.icons.size(), "C9 one icon link");
+        if (links.icons.size() == 1) {
+            CreativeTabLinks.Icon icon = links.icons.get(0);
+            check("marrow_test:workshop".equals(icon.tabId) && "minecraft:anvil".equals(icon.itemId),
+                "C9 vanilla item is the named mod tab icon");
+        }
+        checkEq(3L, links.entries.size(), "C9 three tab entries");
+        if (links.entries.size() == 3) {
+            checkCreativeEntry(links.entries.get(0), "marrow_test:workshop", "marrow_test:plasma_blade", 7L);
+            checkCreativeEntry(links.entries.get(1), "marrow_test:workshop", "minecraft:iron_ingot", 0xFFFF_FFFFL);
+            checkCreativeEntry(links.entries.get(2), "minecraft:tools_and_utilities", "marrow_test:plasma_blade", 0L);
+        }
+
+        checkCreativeLinksRejected(Arrays.copyOf(v2, v2.length - 1), "C9 truncated entry");
+
+        byte[] corrupt = v2.clone();
+        int mctl = le32(corrupt, 0x10C);
+        putU32Le(corrupt, mctl + 16 + 8, -1);
+        byte[] digest = new Blake3.Hasher().update(corrupt, 0, 32)
+            .update(corrupt, 64, corrupt.length - 64).digest();
+        System.arraycopy(digest, 0, corrupt, 32, digest.length);
+        checkCreativeLinksRejected(corrupt, "C9 signed icon item span outside the pool");
+    }
+
+    private static void checkCreativeEntry(CreativeTabLinks.Entry entry, String tabId, String itemId, long order) {
+        check(tabId.equals(entry.tabId) && itemId.equals(entry.itemId) && "wire_fixture".equals(entry.sourceMod),
+            "C9 entry " + tabId + " <- " + itemId + " from wire_fixture");
+        checkEq(order, entry.order, "C9 order for " + tabId + " <- " + itemId);
+    }
+
+    private static void checkCreativeLinksRejected(byte[] mcnt, String label) {
+        try {
+            CreativeTabLinks.decode(mcnt);
+            fail(label + ": decoded instead of being rejected");
+        } catch (IllegalArgumentException expected) {
+            passed++;
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Throwaway Blood dumper build & execution
     // -------------------------------------------------------------------------
@@ -2128,6 +2187,19 @@ public final class CrossLangWireTest {
         s.append("    c4m.push(msh2_ok)\n");
         s.append("    prim.push_u32_le(mut c4m, emb_len)\n");
         s.append("    std.sys.Fs.write_atomic(\"io/c4_meta.bin\", c4m.view_of())?\n\n");
+
+        s.append("    let creative: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
+        s.append("    content.ContentPackBuilder.add_creative_tab(mut creative, \"marrow_test\", \"workshop\", \"itemGroup.marrow_test.workshop\", content.CreativeTabDef {\n");
+        s.append("        id_hash: 0u64, name_off: 0u32, name_len: 0u32, title_off: 0u32, title_len: 0u32,\n");
+        s.append("        icon_item_id: 0u32, sort_order: 0x8003u16, flags: 0u16,\n");
+        s.append("    })\n");
+        s.append("    let _ = content.ContentPackBuilder.set_creative_tab_icon(mut creative, \"marrow_test:workshop\", \"minecraft:anvil\")\n");
+        s.append("    let _ = content.ContentPackBuilder.add_creative_tab_entry(mut creative, \"marrow_test:workshop\", \"minecraft:iron_ingot\", \"wire_fixture\", 0xFFFF_FFFFu32)\n");
+        s.append("    let _ = content.ContentPackBuilder.add_creative_tab_entry(mut creative, \"marrow_test:workshop\", \"marrow_test:plasma_blade\", \"wire_fixture\", 7u32)\n");
+        s.append("    let _ = content.ContentPackBuilder.add_creative_tab_entry(mut creative, \"minecraft:tools_and_utilities\", \"marrow_test:plasma_blade\", \"wire_fixture\", 0u32)\n");
+        s.append("    let creative_mcnt: Vec<u8> = content.ContentPackBuilder.finish(move creative)\n");
+        s.append("    std.sys.Fs.write_atomic(\"io/c9_mcnt.bin\", creative_mcnt.view_of())?\n");
+        s.append("\n");
 
         // ---- C5 pack.mcmeta ----
         s.append("    let c5f: Vec<u8> = Vec.new<u8>()\n");

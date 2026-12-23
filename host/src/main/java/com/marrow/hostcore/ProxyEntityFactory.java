@@ -2881,7 +2881,7 @@ public final class ProxyEntityFactory {
         if (le32(raw, 0) != MCNT_MAGIC) {
             throw new IllegalArgumentException("invalid MCNT: bad magic");
         }
-        if (le32(raw, 4) != MCNT_VERSION) {
+        if (!ItemDef88.isSupportedMcntVersion(le32(raw, 4))) {
             throw new IllegalArgumentException("invalid MCNT: unsupported version");
         }
         if (le32(raw, 12) != MCNT_TABLE_COUNT) {

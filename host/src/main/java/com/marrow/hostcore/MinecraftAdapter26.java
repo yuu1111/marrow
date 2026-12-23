@@ -12315,7 +12315,7 @@ public final class MinecraftAdapter26
     }
 
     // -------------------------------------------------------------------------
-    // MCNT v1 block table decoder (matches ClotContentReader / MCNT stride 48)
+    // MCNT block table decoder (matches ClotContentReader / MCNT stride 48)
     // -------------------------------------------------------------------------
 
     private static final class BlockDef {
@@ -12356,7 +12356,7 @@ public final class MinecraftAdapter26
             return new BlockDef[0];
         }
         if (Xxh64.le32(raw, 0) != ItemDef88.MCNT_MAGIC
-            || Xxh64.le32(raw, 4) != ItemDef88.MCNT_VERSION
+            || !ItemDef88.isSupportedMcntVersion(Xxh64.le32(raw, 4))
             || Xxh64.le32(raw, 12) != ItemDef88.MCNT_TABLE_COUNT) {
             return new BlockDef[0];
         }

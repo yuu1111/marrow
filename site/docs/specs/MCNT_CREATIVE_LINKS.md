@@ -1,6 +1,6 @@
 # MCNT creative tab links
 
-This draft specifies authored creative-tab icon and append-only entry links for Blood and CLI tooling. The Java host still uses the earlier paging proof. Do not mount MCNT v2 packs with v1-only hosts: those hosts may reject base tables as well as the new links. Host registration and Search integration are a separate milestone.
+This draft specifies authored creative-tab icons and append-only entries. The Minecraft 1.21.1 client host reads these links to register named tabs and append to standard vanilla category tabs. Search uses the vanilla tab generators. Operator and special tabs are not append targets. Other host versions can read the unchanged base tables but do not apply these links. Do not mount MCNT v2 packs with older v1-only hosts, which may reject the base tables.
 
 ## Authored references
 

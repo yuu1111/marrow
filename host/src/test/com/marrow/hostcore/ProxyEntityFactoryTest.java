@@ -1665,7 +1665,7 @@ public final class ProxyEntityFactoryTest {
         });
 
         final byte[] badVer = raw.clone();
-        putLe32(badVer, 4, 2);
+        putLe32(badVer, 4, 3);
         expectThrows(IllegalArgumentException.class, "bad version", new Runnable() {
             @Override
             public void run() { ProxyEntityFactory.parseEffects(badVer); }

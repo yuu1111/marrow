@@ -947,12 +947,12 @@ public final class ProxyBlockFactory {
     }
 
     // -----------------------------------------------------------------------
-    // MCNT v1 TBL_STATE_PROP + trailing MBSP linkage reader
+    // MCNT TBL_STATE_PROP + trailing MBSP linkage reader
     // -----------------------------------------------------------------------
 
     /**
      * Parses {@code TBL_STATE_PROP} (table 15, stride 32) and the optional trailing 8-byte-aligned
-     * {@code MBSP} CSR linkage table from an {@code MCNT} v1 binary image, matching
+     * {@code MBSP} CSR linkage table from an {@code MCNT} binary image, matching
      * {@code packages/game/content/codec.blood}.
      *
      * @throws IllegalArgumentException if the MCNT envelope, {@code TBL_STATE_PROP}, or {@code MBSP} is invalid
@@ -964,7 +964,7 @@ public final class ProxyBlockFactory {
         if (le32(raw, 0) != MCNT_MAGIC) {
             throw new IllegalArgumentException("invalid MCNT: bad magic");
         }
-        if (le32(raw, 4) != MCNT_VERSION) {
+        if (!ItemDef88.isSupportedMcntVersion(le32(raw, 4))) {
             throw new IllegalArgumentException("invalid MCNT: unsupported version");
         }
         int hdrFlags = le32(raw, 8);
