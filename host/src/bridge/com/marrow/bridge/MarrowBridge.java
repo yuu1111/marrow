@@ -1,10 +1,13 @@
 package com.marrow.bridge;
 
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -67,6 +70,8 @@ public final class MarrowBridge {
     public static volatile ChunkEntityHook21 chunkEntityHook21;
     /** Retained fallback invokers so in-flight 1.21.1 section compiles complete cleanly across uninstall. */
     private static volatile SectionCompilerFallback21 sectionCompilerFallback21;
+    public static volatile CreativePagingHook21 creativePagingHook21;
+    private static volatile CreativePagingFallback21 creativePagingFallback21;
     /** Fast gate skipping {@code VertexBuffer.upload}/{@code close} dispatch when no sidecar work is active. */
     public static volatile boolean chunkEntityUploadActive = false;
 
@@ -211,6 +216,27 @@ public final class MarrowBridge {
             this.renderLiquid = renderLiquid;
             this.renderBatched = renderBatched;
             this.buildMesh = buildMesh;
+        }
+    }
+
+    public interface CreativePagingHook21 {
+        List<?> onCreativeVisibleTabs();
+        int onCreativeTabColumn(Object tab);
+        Object onCreativeTabRow(Object tab);
+        void onCreativeScreenInit(Object screen);
+        void onCreativeTabsRefreshing(Object screen);
+        void onCreativeTabsRefreshed(Object screen);
+    }
+
+    private static final class CreativePagingFallback21 {
+        final MethodHandle tabs;
+        final MethodHandle column;
+        final MethodHandle row;
+
+        CreativePagingFallback21(MethodHandle tabs, MethodHandle column, MethodHandle row) {
+            this.tabs = tabs.asType(MethodType.methodType(List.class));
+            this.column = column.asType(MethodType.methodType(int.class, Object.class));
+            this.row = row.asType(MethodType.methodType(Object.class, Object.class));
         }
     }
 
@@ -2954,6 +2980,87 @@ public final class MarrowBridge {
         } catch (Throwable t) {
             reportError("queryClotSection", t);
             return null;
+        }
+    }
+
+    public static void installCreativePagingFallback21(MethodHandle tabs, MethodHandle column, MethodHandle row) {
+        creativePagingFallback21 = new CreativePagingFallback21(tabs, column, row);
+    }
+
+    private static CreativePagingFallback21 requireCreativePagingFallback21() {
+        CreativePagingFallback21 fallback = creativePagingFallback21;
+        if (fallback == null) {
+            throw new IllegalStateException("Creative paging vanilla invokers were not installed");
+        }
+        return fallback;
+    }
+
+    public static List<?> onCreativeVisibleTabs() {
+        CreativePagingHook21 hook = creativePagingHook21;
+        if (hook != null) {
+            return Objects.requireNonNull(hook.onCreativeVisibleTabs());
+        }
+        try {
+            return (List<?>) requireCreativePagingFallback21().tabs.invokeExact();
+        } catch (Throwable t) {
+            throw sneakyThrow(t);
+        }
+    }
+
+    public static int onCreativeTabColumn(Object tab) {
+        CreativePagingHook21 hook = creativePagingHook21;
+        if (hook != null) {
+            return hook.onCreativeTabColumn(tab);
+        }
+        try {
+            return (int) requireCreativePagingFallback21().column.invokeExact(tab);
+        } catch (Throwable t) {
+            throw sneakyThrow(t);
+        }
+    }
+
+    public static Object onCreativeTabRow(Object tab) {
+        CreativePagingHook21 hook = creativePagingHook21;
+        if (hook != null) {
+            return Objects.requireNonNull(hook.onCreativeTabRow(tab));
+        }
+        try {
+            return (Object) requireCreativePagingFallback21().row.invokeExact(tab);
+        } catch (Throwable t) {
+            throw sneakyThrow(t);
+        }
+    }
+
+    public static void onCreativeScreenInit(Object screen) {
+        CreativePagingHook21 hook = creativePagingHook21;
+        if (hook != null) {
+            try {
+                hook.onCreativeScreenInit(screen);
+            } catch (Throwable t) {
+                reportError("onCreativeScreenInit", t);
+            }
+        }
+    }
+
+    public static void onCreativeTabsRefreshed(Object screen) {
+        CreativePagingHook21 hook = creativePagingHook21;
+        if (hook != null) {
+            try {
+                hook.onCreativeTabsRefreshed(screen);
+            } catch (Throwable t) {
+                reportError("onCreativeTabsRefreshed", t);
+            }
+        }
+    }
+
+    public static void onCreativeTabsRefreshing(Object screen) {
+        CreativePagingHook21 hook = creativePagingHook21;
+        if (hook != null) {
+            try {
+                hook.onCreativeTabsRefreshing(screen);
+            } catch (Throwable t) {
+                reportError("onCreativeTabsRefreshing", t);
+            }
         }
     }
 

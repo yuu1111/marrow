@@ -476,6 +476,8 @@ public final class MinecraftAdapter21
     private volatile int registeredBlockCount;
     private volatile int registeredItemCount;
     private final List<Object> registeredCreativeItems = new ArrayList<Object>();
+    private final CreativeTabRegistration21 creativeRegistration21 = new CreativeTabRegistration21();
+    private boolean creativeVanillaFallback21;
     private boolean creativeTabsDirty;
     private volatile Object creativeTabsSyncedConn;
     private volatile Thread renderThread;
@@ -1033,7 +1035,18 @@ public final class MinecraftAdapter21
 
     /** Resolves the 1.21.1 bytecode hook plan from {@link HostCoreRuntime#symbolTable()}. */
     public Mc21PatchPlan buildPatchPlan(boolean headless) {
-        return Mc21PatchPlan.resolve(runtime.symbolTable(), headless, runtime.isDedicatedServer(), diag);
+        SymbolTable symbols = runtime.symbolTable();
+        boolean dedicated = runtime.isDedicatedServer();
+        creativeVanillaFallback21 = false;
+        if (!dedicated && CreativeTabRegistration21.hasMarkedTabs(readAllClotSectionBytes(HostCoreRuntime.SECT_CONTENT_DEFS))) {
+            try {
+                CreativeTabPaging21.installVanillaFallback(symbols, resolveGameClassLoader());
+                creativeVanillaFallback21 = true;
+            } catch (ReflectiveOperationException | IllegalStateException | LinkageError e) {
+                diag.warn("MC21_CREATIVE_PAGE_BIND", String.valueOf(e));
+            }
+        }
+        return Mc21PatchPlan.resolve(symbols, headless, dedicated, diag, creativeVanillaFallback21);
     }
 
     /** Wires this adapter into {@link MarrowBridge} and {@link HostCoreRuntime}'s command listeners. */
@@ -10587,6 +10600,18 @@ public final class MinecraftAdapter21
             registeredBlockCount += nBlk;
             registeredItemCount += nItm;
             boolean complete = !missingFactory && rowFailures == 0 && failedBlk == 0 && failedItm == 0;
+            if (complete && creativeVanillaFallback21 && CreativeTabRegistration21.hasMarkedTabs(validMcnts)) {
+                try {
+                    CreativeTabPaging21 paging = CreativeTabPaging21.prepare(creativeRegistration21,
+                        runtime.symbolTable(), cl, diag);
+                    creativeRegistration21.register(validMcnts, registeredItemsById, runtime.symbolTable(), cl, diag);
+                    if (!creativeRegistration21.tabs().isEmpty()) {
+                        MarrowBridge.creativePagingHook21 = paging;
+                    }
+                } catch (ReflectiveOperationException | IllegalStateException | LinkageError e) {
+                    diag.warn("MC21_CREATIVE_PAGE_BIND", String.valueOf(e));
+                }
+            }
             if (nBlk + nItm > 0 || rowFailures > 0 || missingFactory) {
                 diag.info("MC21_CONTENT_REGISTERED",
                     "Registered content: blocks=" + nBlk + " items=" + nItm
@@ -10621,7 +10646,12 @@ public final class MinecraftAdapter21
             if (registeredCreativeItems.isEmpty()) {
                 return;
             }
-            snapshot = new ArrayList<Object>(registeredCreativeItems);
+            snapshot = new ArrayList<Object>(registeredCreativeItems.size());
+            for (Object item : registeredCreativeItems) {
+                if (!creativeRegistration21.containsItem(item)) {
+                    snapshot.add(item);
+                }
+            }
         }
         SymbolTable syms = runtime.symbolTable();
         if (syms == null) {

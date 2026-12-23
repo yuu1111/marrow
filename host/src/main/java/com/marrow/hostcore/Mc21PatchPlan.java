@@ -60,6 +60,11 @@ public final class Mc21PatchPlan {
     public static final String MOJANG_GUI = "net/minecraft/client/gui/Gui";
     public static final String MOJANG_GUI_GRAPHICS = "net/minecraft/client/gui/GuiGraphics";
     public static final String MOJANG_SCREEN = "net/minecraft/client/gui/screens/Screen";
+    public static final String MOJANG_CREATIVE_SCREEN =
+        "net/minecraft/client/gui/screens/inventory/CreativeModeInventoryScreen";
+    public static final String CREATIVE_PAGING_MARKER_FIELD = "marrow$creativePaging21";
+    private static final String MOJANG_CREATIVE_TAB = "net/minecraft/world/item/CreativeModeTab";
+    private static final String MOJANG_CREATIVE_TABS = "net/minecraft/world/item/CreativeModeTabs";
     public static final String MOJANG_KEYBOARD_HANDLER = "net/minecraft/client/KeyboardHandler";
     public static final String MOJANG_MOUSE_HANDLER = "net/minecraft/client/MouseHandler";
     public static final String MOJANG_FOG_RENDERER = "net/minecraft/client/renderer/FogRenderer";
@@ -152,6 +157,12 @@ public final class Mc21PatchPlan {
     private static final String DESC_GUI_RENDER =
         "(L" + MOJANG_GUI_GRAPHICS + ";L" + MOJANG_DELTA_TRACKER + ";)V";
     private static final String DESC_SCREEN_RENDER = "(L" + MOJANG_GUI_GRAPHICS + ";IIF)V";
+    private static final String DESC_CREATIVE_RENDER_BG = "(L" + MOJANG_GUI_GRAPHICS + ";FII)V";
+    private static final String DESC_CREATIVE_TAB_POSITION = "(L" + MOJANG_CREATIVE_TAB + ";)I";
+    private static final String DESC_CREATIVE_TAB_BUTTON =
+        "(L" + MOJANG_GUI_GRAPHICS + ";L" + MOJANG_CREATIVE_TAB + ";)V";
+    private static final String DESC_CREATIVE_REFRESH =
+        "(Lnet/minecraft/world/flag/FeatureFlagSet;ZLnet/minecraft/core/HolderLookup$Provider;)V";
     private static final String DESC_WINDOW_INIT =
         "(L" + MOJANG_WINDOW_EVENT_HANDLER + ";L" + MOJANG_SCREEN_MANAGER
             + ";L" + MOJANG_DISPLAY_DATA + ";Ljava/lang/String;Ljava/lang/String;)V";
@@ -476,6 +487,18 @@ public final class Mc21PatchPlan {
             if (classBytes == null) {
                 return null;
             }
+            if (MOJANG_CREATIVE_SCREEN.equals(mojangOwner)) {
+                // A successful bulk patch does not prove that every invocation matched.
+                byte[] current = classBytes;
+                for (MethodHook hook : methodHooks) {
+                    current = ClassFilePatcherV2.patch(current, Collections.singletonList(hook),
+                        Collections.<InjectField>emptyList());
+                    if (current == null) {
+                        return null;
+                    }
+                }
+                return ClassFilePatcherV2.patch(current, Collections.<MethodHook>emptyList(), injectedFields);
+            }
             if (MOJANG_SECTION_REBUILD_TASK.equals(mojangOwner)
                 && rebuildDoTaskName != null && rebuildDoTaskDesc != null) {
                 return patchSectionRebuildTask(
@@ -742,6 +765,11 @@ public final class Mc21PatchPlan {
         boolean dedicatedServer,
         HostDiagRing diag
     ) {
+        return resolve(symbols, headless, dedicatedServer, diag, true);
+    }
+
+    static Mc21PatchPlan resolve(SymbolTable symbols, boolean headless, boolean dedicatedServer,
+                                HostDiagRing diag, boolean creativePaging) {
         Objects.requireNonNull(symbols, "symbols");
         if (symbols.mcCode() != MC_VERSION && diag != null) {
             diag.warn(
@@ -927,6 +955,9 @@ public final class Mc21PatchPlan {
             Arg.ALOAD_1, Arg.ALOAD_2);
         b.head(true, false, MOJANG_BUILT_IN_REGISTRIES, "freeze", "()V",
             BRIDGE_CLASS, "onRegisterContent", "(I)V", MC_VER_ARG);
+        if (creativePaging) {
+            b.creativePaging();
+        }
         // Wrap PackRepository.<init>(RepositorySource...) so VirtualPackV2 is injected on both client and server.
         b.head(true, false, MOJANG_PACK_REPOSITORY, "<init>", DESC_PACK_REPOSITORY_INIT,
             BRIDGE_CLASS, WRAP_PACK_METHOD, WRAP_PACK_DESC, Arg.ALOAD_1, MC_VER_ARG);
@@ -6046,6 +6077,59 @@ public final class Mc21PatchPlan {
             this.symbols = symbols;
             this.dedicatedServer = dedicatedServer;
             this.diag = diag;
+        }
+
+        void creativePaging() {
+            if (dedicatedServer) {
+                return;
+            }
+            String[] names = { "render", "mouseClicked", "mouseReleased", "renderBg",
+                "getTabX", "getTabY", "renderTabButton", "init", "tryRefreshInvalidatedTabs" };
+            String[] descs = { DESC_SCREEN_RENDER, "(DDI)Z", "(DDI)Z", DESC_CREATIVE_RENDER_BG,
+                DESC_CREATIVE_TAB_POSITION, DESC_CREATIVE_TAB_POSITION, DESC_CREATIVE_TAB_BUTTON,
+                "()V", DESC_CREATIVE_REFRESH };
+            ResolvedMethod[] targets = new ResolvedMethod[names.length];
+            int unresolvedBefore = unresolvedReq.size();
+            for (int i = 0; i < names.length; i++) {
+                targets[i] = resolveMethod(true, true, MOJANG_CREATIVE_SCREEN, names[i], descs[i]);
+            }
+            String listDesc = "()Ljava/util/List;";
+            ResolvedMethod tabs = resolveMethod(true, true, MOJANG_CREATIVE_TABS, "tabs", listDesc);
+            ResolvedMethod column = resolveMethod(true, true, MOJANG_CREATIVE_TAB, "getColumn", "()I");
+            ResolvedMethod row = resolveMethod(true, true, MOJANG_CREATIVE_TAB, "getRow",
+                "()L" + MOJANG_CREATIVE_TAB + "$Row;");
+            if (unresolvedReq.size() != unresolvedBefore) {
+                return;
+            }
+            for (int i = 0; i < 4; i++) {
+                addCreativeRedirect(names[i], descs[i], targets[i], tabs, "onCreativeVisibleTabs", listDesc);
+            }
+            String columnDesc = "(Ljava/lang/Object;)I";
+            String rowDesc = "(Ljava/lang/Object;)Ljava/lang/Object;";
+            addCreativeRedirect(names[4], descs[4], targets[4], column, "onCreativeTabColumn", columnDesc);
+            addCreativeRedirect(names[5], descs[5], targets[5], row, "onCreativeTabRow", rowDesc);
+            addCreativeRedirect(names[6], descs[6], targets[6], column, "onCreativeTabColumn", columnDesc);
+            addCreativeRedirect(names[6], descs[6], targets[6], row, "onCreativeTabRow", rowDesc);
+            addCreativeTail(names[7], descs[7], targets[7], "onCreativeScreenInit");
+            ResolvedMethod refresh = targets[8];
+            add(MOJANG_CREATIVE_SCREEN, names[8], descs[8], refresh, true, true, MethodHook.head(
+                refresh.runtimeName, refresh.runtimeDesc, BRIDGE_CLASS, "onCreativeTabsRefreshing",
+                "(Ljava/lang/Object;)V", Arg.ALOAD_0));
+            addCreativeTail(names[8], descs[8], targets[8], "onCreativeTabsRefreshed");
+            buckets.get(targets[0].runtimeOwner).fields.add(InjectField.syntheticStatic(CREATIVE_PAGING_MARKER_FIELD, "Z"));
+        }
+
+        private void addCreativeRedirect(
+            String name, String desc, ResolvedMethod target, ResolvedMethod match, String callback, String callbackDesc
+        ) {
+            add(MOJANG_CREATIVE_SCREEN, name, desc, target, true, true, MethodHook.redirectInvoke(
+                target.runtimeName, target.runtimeDesc, match.runtimeOwner, match.runtimeName, match.runtimeDesc,
+                BRIDGE_CLASS, callback, callbackDesc));
+        }
+
+        private void addCreativeTail(String name, String desc, ResolvedMethod target, String callback) {
+            add(MOJANG_CREATIVE_SCREEN, name, desc, target, true, true, MethodHook.tail(
+                target.runtimeName, target.runtimeDesc, BRIDGE_CLASS, callback, "(Ljava/lang/Object;)V", Arg.ALOAD_0));
         }
 
         boolean head(
