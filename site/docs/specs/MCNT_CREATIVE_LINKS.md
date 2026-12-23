@@ -8,6 +8,8 @@ Use `ContentPackBuilder.set_creative_tab_icon` for a tab icon and `ContentPackBu
 
 `source_mod` records the declaring Mod ID. `order` is the declaration order within one Mod and tab. These are data attributes, not a permission grant. Entries in this version describe a single default stack with ordinary tab and Search visibility. Other stack components, placement anchors, explicit visibility, and removal/move rules are outside the wire contract below.
 
+The 1.21.1 host falls back to the first resolved entry when a custom tab has no usable icon. It skips tabs with no resolved entries and diagnoses empty tabs explicitly.
+
 ## Wire format
 
 The `.clot` format, section number, `MCNT` magic, and 16 base-table strides do not change. Blobs without links use MCNT v1. Blobs with links use MCNT v2. MCNT v2 requires header flag bit 4 and an 8-byte-aligned offset in `TBL_CREATIVE_TAB` directory entry byte `+12` (`0x10C`). The offset points to the trailing `MCTL` block, covered by the normal MCNT digest.
@@ -23,5 +25,6 @@ Pool offsets are relative to the MCNT string pool. Namespace tokens allow lowerc
 ## Fusion and compatibility
 
 The existing keep-first rule for duplicate tab definitions also controls icon ownership. A duplicate definition cannot override the winning tab icon, even if the winner has none. Independent entries still merge. For canonical inputs with disjoint definition IDs the same declarations produce the same link order regardless of pack input order.
+A fused v2 blob may retain unrelated v1 base tab rows with noncanonical IDs. The host ignores those rows for registration without weakening the canonical-ID checks on MCTL references. The normal digest flag is mandatory for MCNT v2.
 
 Older CLI versions that read MCNT v1 only should reject MCNT v2 rather than merge it without the links. That CLI behavior does not imply that older runtimes reject the whole `.clot`; use matching CLI, runtime, and host once the host reads these rules. Existing v1 fields remain unchanged and must not be reinterpreted as full creative links.

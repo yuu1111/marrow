@@ -200,13 +200,14 @@ final class CreativeTabPaging21 implements MarrowBridge.CreativePagingHook21 {
                     modTabs.add(tab);
                 }
             }
+            int last = lastPage();
             if (previousSelection != null && previousSelection != selection && !visible.contains(previousSelection)
-                    && selection == defaultTab.invoke() && page > 0 && page <= lastPage()) {
-                selection = modTabs.get((page - 1) * PAGE_SIZE);
+                    && selection == defaultTab.invoke() && page > 0 && last > 0) {
+                selection = modTabs.get((Math.min(page, last) - 1) * PAGE_SIZE);
                 select.invoke(screen, selection);
             }
             int selectionPage = pageOf(selection);
-            page = selectionPage < 0 ? Math.min(page, lastPage()) : selectionPage;
+            page = selectionPage < 0 ? Math.min(page, last) : selectionPage;
             publishPage();
         }
         selectedBeforeRefresh = selection;

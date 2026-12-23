@@ -145,12 +145,13 @@ final class CreativeTabLinks {
         }
         checkPreviousExtensions(raw, flags, ranges, linksAt);
         ranges.add(linksAt, total - linksAt, "MCTL");
-        if ((flags & FLAG_DIGEST) != 0) {
-            byte[] digest = new Blake3.Hasher().update(raw, 0, DIGEST_AT)
-                .update(raw, DIR_START, (int) total - DIR_START).digest();
-            if (!Blake3.constantTimeEquals(digest, 0, raw, DIGEST_AT, Blake3.DIGEST_LEN)) {
-                throw invalid("MCNT BLAKE3 digest mismatch");
-            }
+        if ((flags & FLAG_DIGEST) == 0) {
+            throw invalid("MCNT v2 requires the digest flag");
+        }
+        byte[] digest = new Blake3.Hasher().update(raw, 0, DIGEST_AT)
+            .update(raw, DIR_START, (int) total - DIR_START).digest();
+        if (!Blake3.constantTimeEquals(digest, 0, raw, DIGEST_AT, Blake3.DIGEST_LEN)) {
+            throw invalid("MCNT BLAKE3 digest mismatch");
         }
 
         Pool pool = new Pool(raw, (int) poolAt, (int) poolBytes);
@@ -202,13 +203,15 @@ final class CreativeTabLinks {
             String id;
             try {
                 id = pool.identifier(at + 8, false);
-                if (Xxh64.hash(id) != hash) {
-                    throw invalid("creative tab ID hash does not match " + id);
-                }
             } catch (IllegalArgumentException e) {
-                if (linked) {
-                    throw e;
+                // A fused v2 pack can still carry unrelated legacy tab names. MCTL references remain strict.
+                if (linked && Xxh64.hash(pool.text(at + 8)) != hash) {
+                    throw invalid("creative tab ID hash does not match its definition");
                 }
+                continue;
+            }
+            if (Xxh64.hash(id) != hash) {
+                if (linked) throw invalid("creative tab ID hash does not match " + id);
                 continue;
             }
             String title;

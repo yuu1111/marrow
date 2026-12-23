@@ -103,7 +103,9 @@ final class CreativeTabRegistration21 {
 
         Map<String, List<Object>> listings = new LinkedHashMap<String, List<Object>>();
         Map<String, Set<Object>> seen = new LinkedHashMap<String, Set<Object>>();
+        Set<String> linkedTabs = new HashSet<String>(icons.keySet());
         for (CreativeTabLinks.Entry entry : entries) {
+            linkedTabs.add(entry.tabId);
             try {
                 Object item = mc.lookup(mc.itemRegistry, entry.itemId);
                 if (!mc.itemClass.isInstance(item) || "minecraft:air".equals(entry.itemId)) {
@@ -124,16 +126,15 @@ final class CreativeTabRegistration21 {
         List<CreativeTabLinks.Tab> candidates = new ArrayList<CreativeTabLinks.Tab>(definitions.values());
         candidates.sort(TAB_ORDER);
         for (CreativeTabLinks.Tab tab : candidates) {
-            if (!canPage || tab.id.startsWith("minecraft:") || installed.contains(tab.id)) continue;
-            if (!icons.containsKey(tab.id) && !listings.containsKey(tab.id)) continue;
-            List<Object> items = listings.getOrDefault(tab.id, Collections.emptyList());
-            String iconId = icons.get(tab.id);
+            if (!linkedTabs.contains(tab.id) || tab.id.startsWith("minecraft:") || installed.contains(tab.id)) continue;
+            List<Object> items = listings.get(tab.id);
+            if (items == null || items.isEmpty()) {
+                diag.warn("MC21_CT_EMPTY_TAB", "No resolved items for creative tab " + tab.id);
+                continue;
+            }
+            if (!canPage) continue;
+            Object icon = resolveIcon(mc, tab.id, icons.get(tab.id), items.get(0), diag);
             try {
-                Object icon = iconId == null ? null : mc.lookup(mc.itemRegistry, iconId);
-                if (!mc.itemClass.isInstance(icon) || "minecraft:air".equals(iconId)) {
-                    diag.warn("MC21_CT_MISSING_ICON", "Unresolved icon for " + tab.id + ": " + iconId);
-                    continue;
-                }
                 Object nativeTab = mc.register(tab, Math.addExact(FIRST_CUSTOM_COLUMN, nextTabs.size()), icon, items);
                 installed.add(tab.id);
                 nextTabs.add(nativeTab);
@@ -163,6 +164,22 @@ final class CreativeTabRegistration21 {
         }
         tabs = Collections.unmodifiableList(nextTabs);
         members = Collections.unmodifiableSet(nextMembers);
+    }
+
+    private static Object resolveIcon(Bindings mc, String tabId, String iconId, Object firstItem, HostDiagRing diag) {
+        if (iconId == null) return firstItem;
+        try {
+            if (!"minecraft:air".equals(iconId)) {
+                Object icon = mc.lookup(mc.itemRegistry, iconId);
+                if (mc.itemClass.isInstance(icon)) return icon;
+            }
+            diag.warn("MC21_CT_MISSING_ICON", "Unresolved icon " + iconId + " for " + tabId + "; using first resolved item");
+        } catch (Throwable t) {
+            rethrowFatal(t);
+            diag.warn("MC21_CT_MISSING_ICON", "Cannot resolve icon " + iconId + " for " + tabId + ": " + t
+                + "; using first resolved item");
+        }
+        return firstItem;
     }
 
     private static void addOwnedItems(Set<Object> out, List<Object> items, Set<Object> ownedItems) {

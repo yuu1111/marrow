@@ -1572,6 +1572,15 @@ public final class CrossLangWireTest {
         }
 
         checkCreativeLinksRejected(Arrays.copyOf(v2, v2.length - 1), "C9 truncated entry");
+        byte[] noDigest = v2.clone();
+        putU32Le(noDigest, 8, le32(noDigest, 8) & ~1);
+        checkCreativeLinksRejected(noDigest, "C9 missing required digest flag");
+
+        byte[] mixed = Files.readAllBytes(ioDir.resolve("c9_mixed_mcnt.bin"));
+        CreativeTabLinks merged = CreativeTabLinks.decode(mixed);
+        checkEq(1L, merged.tabs.size(), "C9 ignore an unrelated noncanonical legacy tab after fusion");
+        checkEq(1L, merged.icons.size(), "C9 keep the canonical icon after mixed-version fusion");
+        checkEq(3L, merged.entries.size(), "C9 keep the entries after mixed-version fusion");
 
         byte[] corrupt = v2.clone();
         int mctl = le32(corrupt, 0x10C);
@@ -2199,6 +2208,14 @@ public final class CrossLangWireTest {
         s.append("    let _ = content.ContentPackBuilder.add_creative_tab_entry(mut creative, \"minecraft:tools_and_utilities\", \"marrow_test:plasma_blade\", \"wire_fixture\", 0u32)\n");
         s.append("    let creative_mcnt: Vec<u8> = content.ContentPackBuilder.finish(move creative)\n");
         s.append("    std.sys.Fs.write_atomic(\"io/c9_mcnt.bin\", creative_mcnt.view_of())?\n");
+        s.append("    let old_tabs: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
+        s.append("    content.ContentPackBuilder.add_creative_tab(mut old_tabs, \"legacy\", \"Workshop\", \"itemGroup.legacy.workshop\", content.CreativeTabDef {\n");
+        s.append("        id_hash: 0u64, name_off: 0u32, name_len: 0u32, title_off: 0u32, title_len: 0u32,\n");
+        s.append("        icon_item_id: 0u32, sort_order: 0u16, flags: 0u16,\n");
+        s.append("    })\n");
+        s.append("    let mixed_inputs: Vec<Vec<u8>> = [content.ContentPackBuilder.finish(move old_tabs), move creative_mcnt]\n");
+        s.append("    let .Ok(mixed) = content.merge_content_packs_keep_first(mixed_inputs.view_of()) else { return 9u8 }\n");
+        s.append("    std.sys.Fs.write_atomic(\"io/c9_mixed_mcnt.bin\", mixed.view_of())?\n");
         s.append("\n");
 
         // ---- C5 pack.mcmeta ----

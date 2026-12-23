@@ -1,6 +1,7 @@
 package com.marrow.hostcore;
 
 import java.io.IOException;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -33,6 +34,7 @@ public final class CreativeTabBridgeTest {
         testRepeatRefreshAfterMarkConnectionSyncedAndForceRefresh();
         testReconnectWithExistingAndNewItemIncludesBothInSearch();
         testGeneratorPropagatesWrappedVirtualMachineError();
+        testRefreshAfterLastModPageDisappears();
         testEmptyAndNullInputs();
         testLwjgl2AndGlfwKeyCodesNameTheSameKey();
         testKeybindRegister1211AndCap();
@@ -431,6 +433,139 @@ public final class CreativeTabBridgeTest {
         }
     }
 
+    private static void testRefreshAfterLastModPageDisappears() throws Exception {
+        FakeTab vanilla = new FakeTab(null);
+        List<FakeTab> mods = new ArrayList<FakeTab>();
+        for (int i = 0; i < 11; i++) mods.add(new FakeTab(null));
+        List<FakeTab> visible = new ArrayList<FakeTab>();
+        visible.add(vanilla);
+        visible.addAll(mods);
+        FakeTabs.visible = visible;
+        FakeTabs.CACHED = new FakeParams();
+        PagingScreen.selectedTab = vanilla;
+        try {
+            CreativeTabRegistration21 registration = new CreativeTabRegistration21();
+            HostSuite.privateField(CreativeTabRegistration21.class, "tabs").set(registration, mods);
+            Constructor<CreativeTabPaging21> constructor = CreativeTabPaging21.class.getDeclaredConstructor(
+                CreativeTabRegistration21.class, SymbolTable.class, ClassLoader.class, HostDiagRing.class);
+            constructor.setAccessible(true);
+            CreativeTabPaging21 paging = constructor.newInstance(registration, pagingSymbols(),
+                CreativeTabBridgeTest.class.getClassLoader(), new HostDiagRing());
+            PagingScreen screen = new PagingScreen();
+            paging.onCreativeScreenInit(screen);
+            PagingButton next = screen.buttons.get(1);
+            next.press.run();
+            next.press.run();
+            check(PagingScreen.selectedTab == mods.get(10), "starts on the last mod page");
+            check(paging.onCreativeVisibleTabs().equals(Collections.singletonList(mods.get(10))),
+                "last mod page contains the eleventh mod tab");
+
+            paging.onCreativeTabsRefreshing(screen);
+            FakeTabs.visible = new ArrayList<FakeTab>(visible.subList(0, 11));
+            FakeTabs.CACHED = new FakeParams();
+            screen.selectTab(vanilla);
+            paging.onCreativeTabsRefreshed(screen);
+            check(PagingScreen.selectedTab == mods.get(0), "refresh selects the first tab on the nearest surviving mod page");
+            check(paging.onCreativeVisibleTabs().equals(mods.subList(0, 10)), "refresh leaves the surviving mod page visible");
+            check(!next.active, "refresh disables navigation past the surviving mod page");
+
+            paging.onCreativeTabsRefreshing(screen);
+            FakeTabs.visible = Collections.singletonList(vanilla);
+            FakeTabs.CACHED = new FakeParams();
+            screen.selectTab(vanilla);
+            paging.onCreativeTabsRefreshed(screen);
+            check(PagingScreen.selectedTab == vanilla && paging.onCreativeVisibleTabs().equals(FakeTabs.visible),
+                "refresh returns to vanilla when no mod pages survive");
+        } finally {
+            FakeTabs.visible = Collections.emptyList();
+            FakeTabs.CACHED = null;
+            PagingScreen.selectedTab = null;
+        }
+    }
+
+    private static SymbolTable pagingSymbols() {
+        String tab = "net/minecraft/world/item/CreativeModeTab";
+        String tabs = tab + "s";
+        String screen = "net/minecraft/client/gui/screens/Screen";
+        String inventory = "net/minecraft/client/gui/screens/inventory/";
+        String creative = inventory + "CreativeModeInventoryScreen";
+        String container = inventory + "AbstractContainerScreen";
+        String widget = "net/minecraft/client/gui/components/AbstractWidget";
+        String button = "net/minecraft/client/gui/components/Button";
+        String builder = button + "$Builder";
+        String press = button + "$OnPress";
+        String listener = "net/minecraft/client/gui/components/events/GuiEventListener";
+        String component = "net/minecraft/network/chat/Component";
+        String tk = descriptor(FakeTab.class);
+        String bk = descriptor(PagingButton.class);
+        return SymbolTable.parse(SyntheticMvmap.encode(HostAbi.MC_1_21_1,
+            new String[][] {
+                { tab, internalName(FakeTab.class) }, { tabs, internalName(FakeTabs.class) },
+                { tab + "$Row", internalName(PagingRow.class) },
+                { creative, internalName(PagingScreen.class) }, { container, internalName(PagingScreen.class) },
+                { screen, internalName(PagingScreen.class) }, { widget, internalName(PagingButton.class) },
+                { button, internalName(PagingButton.class) }, { builder, internalName(PagingButton.class) },
+                { press, internalName(Runnable.class) }, { component, internalName(PagingText.class) }
+            },
+            new String[][] {
+                { tabs, "CACHED_PARAMETERS", "CACHED", descriptor(FakeParams.class) },
+                { creative, "selectedTab", "selectedTab", tk },
+                { tab + "$Row", "TOP", "TOP", descriptor(PagingRow.class) },
+                { tab + "$Row", "BOTTOM", "BOTTOM", descriptor(PagingRow.class) },
+                { container, "leftPos", "leftPos", "I" }, { container, "topPos", "topPos", "I" },
+                { container, "imageWidth", "imageWidth", "I" },
+                { widget, "visible", "visible", "Z" }, { widget, "active", "active", "Z" }
+            },
+            new String[][] {
+                { tabs, "tabs", "()Ljava/util/List;", "tabs", "()Ljava/util/List;" },
+                { tabs, "getDefaultTab", "()L" + tab + ";", "getDefaultTab", "()" + tk },
+                { tab, "getColumn", "()I", "getColumn", "()I" },
+                { tab, "getRow", "()L" + tab + "$Row;", "getRow", "()" + descriptor(PagingRow.class) },
+                { tab, "getType", "()L" + tab + "$Type;", "getType", "()" + descriptor(PagingType.class) },
+                { creative, "selectTab", "(L" + tab + ";)V", "selectTab", "(" + tk + ")V" },
+                { component, "literal", "(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;",
+                    "literal", "(Ljava/lang/String;)" + descriptor(PagingText.class) },
+                { button, "builder", "(L" + component + ";L" + press + ";)L" + builder + ";",
+                    "builder", "(" + descriptor(PagingText.class) + descriptor(Runnable.class) + ")" + bk },
+                { builder, "bounds", "(IIII)L" + builder + ";", "bounds", "(IIII)" + bk },
+                { builder, "build", "()L" + button + ";", "build", "()" + bk },
+                { screen, "addRenderableWidget", "(L" + listener + ";)L" + listener + ";",
+                    "addRenderableWidget", "(" + bk + ")" + bk }
+            }));
+    }
+
+    private static String internalName(Class<?> cls) {
+        return cls.getName().replace('.', '/');
+    }
+
+    private static String descriptor(Class<?> cls) {
+        return "L" + internalName(cls) + ";";
+    }
+
+    public enum PagingRow { TOP, BOTTOM }
+    public enum PagingType { CATEGORY }
+
+    public static final class PagingScreen {
+        public static FakeTab selectedTab;
+        public final List<PagingButton> buttons = new ArrayList<PagingButton>();
+        public int leftPos, topPos, imageWidth;
+        public void selectTab(FakeTab tab) { selectedTab = tab; }
+        public PagingButton addRenderableWidget(PagingButton button) { buttons.add(button); return button; }
+    }
+
+    public static final class PagingText {
+        public static PagingText literal(String text) { return new PagingText(); }
+    }
+
+    public static final class PagingButton {
+        public boolean visible, active;
+        public final Runnable press;
+        private PagingButton(Runnable press) { this.press = press; }
+        public static PagingButton builder(PagingText text, Runnable press) { return new PagingButton(press); }
+        public PagingButton bounds(int x, int y, int w, int h) { return this; }
+        public PagingButton build() { return this; }
+    }
+
     private static ItemDef88 makeDef(int defId, String id, int category) {
         return new ItemDef88(
             defId, id, Xxh64.hash(id), 0, 0,
@@ -492,6 +627,9 @@ public final class CreativeTabBridgeTest {
         public Set<FakeStack> searchItems = new LinkedHashSet<FakeStack>();
         private final FakeGenerator generator;
         public FakeTab(FakeGenerator generator) { this.generator = generator; }
+        public int getColumn() { return 0; }
+        public PagingRow getRow() { return PagingRow.TOP; }
+        public PagingType getType() { return PagingType.CATEGORY; }
         public void rebuild(FakeParams params) {
             final List<FakeStack> tc = new ArrayList<FakeStack>();
             final Set<FakeStack> sc = new LinkedHashSet<FakeStack>();
@@ -517,6 +655,9 @@ public final class CreativeTabBridgeTest {
     public static final class FakeTabs {
         public static FakeParams CACHED;
         public static FakeTab SEARCH;
+        public static List<FakeTab> visible = Collections.emptyList();
+        public static List<FakeTab> tabs() { return visible; }
+        public static FakeTab getDefaultTab() { return visible.get(0); }
     }
 
     public static final class FakeHolders {}
